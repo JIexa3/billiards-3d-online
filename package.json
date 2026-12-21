@@ -1,0 +1,15 @@
+{
+  "name": "billiards-3d-online",
+  "version": "1.0.0",
+  "description": "3D WebGL Multiplayer Team Billiards (up to 8 players) with server-authoritative physics",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
