@@ -128,6 +128,47 @@
     return cv;
   }
 
+  function createPyramidBallCanvasTexture(ballId) {
+    const cv = document.createElement('canvas');
+    cv.width = 512;
+    cv.height = 256;
+    const ctx = cv.getContext('2d');
+
+    if (ballId === 0) {
+      // Classic Russian Pyramid dark-ruby cue ball with subtle spin dots
+      ctx.fillStyle = '#7f1d1d';
+      ctx.fillRect(0, 0, 512, 256);
+      ctx.fillStyle = '#fca5a5';
+      [[64, 128], [192, 128], [320, 128], [448, 128]].forEach(([cx, cy]) => {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      return cv;
+    }
+
+    // Classic ivory-bone Russian Pyramid object ball (1..15)
+    ctx.fillStyle = '#f6f1e3';
+    ctx.fillRect(0, 0, 512, 256);
+
+    [128, 384].forEach((cx) => {
+      ctx.beginPath();
+      ctx.arc(cx, 128, 38, 0, Math.PI * 2);
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '900 38px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(ballId), cx, 129);
+      if (ballId === 6 || ballId === 9) {
+        ctx.fillRect(cx - 12, 150, 24, 3.5);
+      }
+    });
+    return cv;
+  }
   function createFeltCanvas(baseHex) {
     const cv = document.createElement('canvas');
     cv.width = 256;
@@ -537,11 +578,14 @@
         tex: gl.getUniformLocation(prog, 'uTex')
       };
 
-      // Build procedural textures
+      // Build procedural textures (Pool set + Russian Pyramid set!)
       this.ballTextures = {};
+      this.pyramidBallTextures = {};
       for (let id = 0; id <= 15; id++) {
         const cv = createBallCanvasTexture(id, window.Pool3D.BALL_COLORS[id]);
         this.ballTextures[id] = this.uploadCanvasTexture(cv, false);
+        const pcv = createPyramidBallCanvasTexture(id);
+        this.pyramidBallTextures[id] = this.uploadCanvasTexture(pcv, false);
       }
 
       this.woodTex = this.uploadCanvasTexture(createWoodCanvas(), true);
@@ -619,109 +663,12 @@
       markingsMB.addDisc(p.HEAD_STRING_X, 0, 0.0009, 0.008, 16);
       this.markingsMesh = markingsMB.buildGL(gl);
 
-      // 5. 6 Beveled 3D Rubber Cushions (exact match to physics.cushionPolys!)
-      const cushMB = new MeshBuilder();
-      p.cushionPolys.forEach((poly) => {
-        const nA = poly.noseA, nB = poly.noseB, oB = poly.outerB, oA = poly.outerA;
-        // Sloped top cushion face (outer rail top -> cushion nose)
-        cushMB.addQuad(
-          [nA.x, nA.y, noseZ],
-          [nB.x, nB.y, noseZ],
-          [oB.x, oB.y, railTopZ - 0.002],
-          [oA.x, oA.y, railTopZ - 0.002],
-          2.2
-        );
-        // Underside bevel tuck under cushion nose
-        cushMB.addQuad(
-          [nB.x, nB.y, noseZ],
-          [nA.x, nA.y, noseZ],
-          [oA.x, oA.y, 0.002],
-          [oB.x, oB.y, 0.002],
-          2.2
-        );
-        // Left & Right angled pocket jaw faces!
-        cushMB.addQuad(
-          [oA.x, oA.y, 0],
-          [nA.x, nA.y, 0.002],
-          [nA.x, nA.y, noseZ],
-          [oA.x, oA.y, railTopZ - 0.002],
-          2.2
-        );
-        cushMB.addQuad(
-          [nB.x, nB.y, 0.002],
-          [oB.x, oB.y, 0],
-          [oB.x, oB.y, railTopZ - 0.002],
-          [nB.x, nB.y, noseZ],
-          2.2
-        );
-      });
-      this.cushionsMesh = cushMB.buildGL(gl);
-
-      // 6. Pocket Dark Holes & Pocket Leather Drop Liners
-      const pocketMB = new MeshBuilder();
-      p.pockets.forEach((pk) => {
-        pocketMB.addDisc(pk.x, pk.y, 0.0018, pk.visualR, 28);
-        // Inner dark pocket sleeve cylinder
-        pocketMB.addCylinderZ(pk.x, pk.y, -0.05, 0.048, pk.visualR * 0.98, pk.visualR * 1.02, 24);
-      });
-      this.pocketsMesh = pocketMB.buildGL(gl);
-
-      // 7. Mahogany Outer Wooden Rails, Lower Cabinet Aprons & 4 Turned Legs
-      const woodMB = new MeshBuilder();
-      const inL = HL + RD;
-      const inW = HW + RD;
-      const cornerGap = 0.095;
-      const sideGap = 0.075;
-
-      // Top & Bottom long mahogany rail beams (split around side pockets)
-      [-1, 1].forEach((sy) => {
-        const yMin = sy > 0 ? inW : -railOuterW;
-        const yMax = sy > 0 ? railOuterW : -inW;
-        woodMB.addBox(-inL + cornerGap * 0.4, yMin, -0.04, -sideGap, yMax, railTopZ, 1.4);
-        woodMB.addBox( sideGap, yMin, -0.04,  inL - cornerGap * 0.4, yMax, railTopZ, 1.4);
-      });
-
-      // Left & Right short mahogany rail beams
-      [-1, 1].forEach((sx) => {
-        const xMin = sx > 0 ? inL : -railOuterL;
-        const xMax = sx > 0 ? railOuterL : -inL;
-        woodMB.addBox(xMin, -inW + cornerGap * 0.4, -0.04, xMax, inW - cornerGap * 0.4, railTopZ, 1.4);
-      });
-
-      // Deep mahogany under-table cabinet apron
-      woodMB.addBox(-railOuterL + 0.05, -railOuterW + 0.05, -0.24, railOuterL - 0.05, railOuterW - 0.05, -0.005, 1.1);
-
-      // 4 Turned mahogany legs
-      [[-HL * 0.78, -HW * 0.74], [HL * 0.78, -HW * 0.74], [-HL * 0.78, HW * 0.74], [HL * 0.78, HW * 0.74]].forEach(([lx, ly]) => {
-        woodMB.addCylinderZ(lx, ly, -0.78, -0.22, 0.058, 0.092, 18);
-      });
-      this.woodMesh = woodMB.buildGL(gl);
-
-      // 8. Gleaming Brass Corner & Side Pocket Castings + Brass Leg Feet
-      const brassMB = new MeshBuilder();
-      [-1, 1].forEach((sx) => {
-        [-1, 1].forEach((sy) => {
-          // Corner casting blocks
-          const cx0 = sx > 0 ? (inL - 0.04) : -railOuterL;
-          const cx1 = sx > 0 ? railOuterL : (-inL + 0.04);
-          const cy0 = sy > 0 ? (inW - 0.04) : -railOuterW;
-          const cy1 = sy > 0 ? railOuterW : (-inW + 0.04);
-          brassMB.addBox(cx0, cy0, -0.042, cx1, cy1, railTopZ + 0.002, 2);
-        });
-      });
-      // Side pocket brass saddle plates
-      [-1, 1].forEach((sy) => {
-        const y0 = sy > 0 ? (inW + 0.032) : -railOuterW;
-        const y1 = sy > 0 ? railOuterW : (-inW - 0.032);
-        brassMB.addBox(-sideGap, y0, -0.042, sideGap, y1, railTopZ + 0.002, 2);
-      });
-      // Brass leg ferrules on floor
-      [[-HL * 0.78, -HW * 0.74], [HL * 0.78, -HW * 0.74], [-HL * 0.78, HW * 0.74], [HL * 0.78, HW * 0.74]].forEach(([lx, ly]) => {
-        brassMB.addCylinderZ(lx, ly, -0.78, -0.71, 0.062, 0.061, 18);
-      });
-      this.brassMesh = brassMB.buildGL(gl);
+      // 5–8. Dynamic Cushions, Pockets, Wood Rails & Brass Castings (morphs with American / Russian pocket size!)
+      this.rebuildPocketGeometry();
 
       // 9. 18 Mother-of-Pearl Diamond Sights along rails
+      const inL = HL + RD;
+      const inW = HW + RD;
       const sightsMB = new MeshBuilder();
       const addDiamond = (cx, cy) => {
         const r = 0.0085;
@@ -769,6 +716,100 @@
       const wrapMB = new MeshBuilder();
       wrapMB.addCylinderX(-1.28, -0.88, 0.0149, 0.0117, 0, 1);
       this.cueWrapMesh = wrapMB.buildGL(gl);
+    }
+
+    disposeMesh(mesh) {
+      if (!mesh || !this.gl) return;
+      const gl = this.gl;
+      if (gl.deleteBuffer) {
+        if (mesh.posBuf) gl.deleteBuffer(mesh.posBuf);
+        if (mesh.normBuf) gl.deleteBuffer(mesh.normBuf);
+        if (mesh.uvBuf) gl.deleteBuffer(mesh.uvBuf);
+        if (mesh.idxBuf) gl.deleteBuffer(mesh.idxBuf);
+      }
+    }
+
+    // Dynamically rebuild 3D rubber cushions, pocket jaws & holes whenever American/Tournament/Russian pocket size changes!
+    rebuildPocketGeometry() {
+      const gl = this.gl;
+      if (!gl) return;
+
+      this.disposeMesh(this.cushionsMesh);
+      this.disposeMesh(this.pocketsMesh);
+      this.disposeMesh(this.woodMesh);
+      this.disposeMesh(this.brassMesh);
+
+      const p = this.physics;
+      const HL = p.HALF_L;
+      const HW = p.HALF_W;
+      const RD = p.RAIL_DEPTH;
+      const railOuterL = HL + 0.185;
+      const railOuterW = HW + 0.185;
+      const railTopZ = 0.056;
+      const noseZ = 0.041;
+
+      const cushMB = new MeshBuilder();
+      p.cushionPolys.forEach((poly) => {
+        const nA = poly.noseA, nB = poly.noseB, oB = poly.outerB, oA = poly.outerA;
+        cushMB.addQuad([nA.x, nA.y, noseZ], [nB.x, nB.y, noseZ], [oB.x, oB.y, railTopZ - 0.002], [oA.x, oA.y, railTopZ - 0.002], 2.2);
+        cushMB.addQuad([nB.x, nB.y, noseZ], [nA.x, nA.y, noseZ], [oA.x, oA.y, 0.002], [oB.x, oB.y, 0.002], 2.2);
+        cushMB.addQuad([oA.x, oA.y, 0], [nA.x, nA.y, 0.002], [nA.x, nA.y, noseZ], [oA.x, oA.y, railTopZ - 0.002], 2.2);
+        cushMB.addQuad([nB.x, nB.y, 0.002], [oB.x, oB.y, 0], [oB.x, oB.y, railTopZ - 0.002], [nB.x, nB.y, noseZ], 2.2);
+      });
+      this.cushionsMesh = cushMB.buildGL(gl);
+
+      const pocketMB = new MeshBuilder();
+      p.pockets.forEach((pk) => {
+        pocketMB.addDisc(pk.x, pk.y, 0.0018, pk.visualR, 28);
+        pocketMB.addCylinderZ(pk.x, pk.y, -0.05, 0.048, pk.visualR * 0.98, pk.visualR * 1.02, 24);
+      });
+      this.pocketsMesh = pocketMB.buildGL(gl);
+
+      const woodMB = new MeshBuilder();
+      const inL = HL + RD;
+      const inW = HW + RD;
+      const cornerGap = Math.max(0.055, p.CORNER_MOUTH + 0.008);
+      const sideGap = Math.max(0.046, p.SIDE_MOUTH + 0.004);
+
+      [-1, 1].forEach((sy) => {
+        const yMin = sy > 0 ? inW : -railOuterW;
+        const yMax = sy > 0 ? railOuterW : -inW;
+        woodMB.addBox(-inL + cornerGap * 0.4, yMin, -0.04, -sideGap, yMax, railTopZ, 1.4);
+        woodMB.addBox( sideGap, yMin, -0.04,  inL - cornerGap * 0.4, yMax, railTopZ, 1.4);
+      });
+
+      [-1, 1].forEach((sx) => {
+        const xMin = sx > 0 ? inL : -railOuterL;
+        const xMax = sx > 0 ? railOuterL : -inL;
+        woodMB.addBox(xMin, -inW + cornerGap * 0.4, -0.04, xMax, inW - cornerGap * 0.4, railTopZ, 1.4);
+      });
+
+      woodMB.addBox(-railOuterL + 0.05, -railOuterW + 0.05, -0.24, railOuterL - 0.05, railOuterW - 0.05, -0.005, 1.1);
+
+      [[-HL * 0.78, -HW * 0.74], [HL * 0.78, -HW * 0.74], [-HL * 0.78, HW * 0.74], [HL * 0.78, HW * 0.74]].forEach(([lx, ly]) => {
+        woodMB.addCylinderZ(lx, ly, -0.78, -0.22, 0.058, 0.092, 18);
+      });
+      this.woodMesh = woodMB.buildGL(gl);
+
+      const brassMB = new MeshBuilder();
+      [-1, 1].forEach((sx) => {
+        [-1, 1].forEach((sy) => {
+          const cx0 = sx > 0 ? (inL - 0.04) : -railOuterL;
+          const cx1 = sx > 0 ? railOuterL : (-inL + 0.04);
+          const cy0 = sy > 0 ? (inW - 0.04) : -railOuterW;
+          const cy1 = sy > 0 ? railOuterW : (-inW + 0.04);
+          brassMB.addBox(cx0, cy0, -0.042, cx1, cy1, railTopZ + 0.002, 2);
+        });
+      });
+      [-1, 1].forEach((sy) => {
+        const y0 = sy > 0 ? (inW + 0.032) : -railOuterW;
+        const y1 = sy > 0 ? railOuterW : (-inW - 0.032);
+        brassMB.addBox(-sideGap, y0, -0.042, sideGap, y1, railTopZ + 0.002, 2);
+      });
+      [[-HL * 0.78, -HW * 0.74], [HL * 0.78, -HW * 0.74], [-HL * 0.78, HW * 0.74], [HL * 0.78, HW * 0.74]].forEach(([lx, ly]) => {
+        brassMB.addCylinderZ(lx, ly, -0.78, -0.71, 0.062, 0.061, 18);
+      });
+      this.brassMesh = brassMB.buildGL(gl);
     }
 
     setFeltTheme(themeName) {
@@ -1097,8 +1138,12 @@
           ? (game.cuePlacementValid ? [0.75, 1.0, 0.85, 0.78] : [1.0, 0.45, 0.45, 0.75])
           : [1, 1, 1, 1];
 
+        const activeTexSet = (game.settings && game.settings.mode === 'pyramid')
+          ? this.pyramidBallTextures
+          : this.ballTextures;
+
         this.drawMesh(this.sphereMesh, m, nm, {
-          tex: this.ballTextures[b.id],
+          tex: activeTexSet[b.id],
           color: tint,
           roughness: 0.085,
           metallic: 0.0
@@ -1355,6 +1400,25 @@
         ctx.fillText(ft.text, sp.x, sp.y);
       });
       ctx.globalAlpha = 1;
+
+      // 5. Custom clamped virtual cursor reticle when Pointer Lock ("Курсор в окне") is active!
+      if (game.isPointerLocked && game.state === 'playing') {
+        const vx = game.mouse.vx;
+        const vy = game.mouse.vy;
+        if (this.cam.topView || game.phase === 'ball_in_hand') {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.92)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(vx, vy, 8, 0, Math.PI * 2);
+          ctx.moveTo(vx - 13, vy); ctx.lineTo(vx - 4, vy);
+          ctx.moveTo(vx + 4, vy);  ctx.lineTo(vx + 13, vy);
+          ctx.moveTo(vx, vy - 13); ctx.lineTo(vx, vy - 4);
+          ctx.moveTo(vx, vy + 4);  ctx.lineTo(vx, vy + 13);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
 
       ctx.restore();
     }

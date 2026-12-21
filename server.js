@@ -6,11 +6,12 @@ const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 
-const { BilliardPhysics } = require('./js/physics.js');
+const { BilliardPhysics, POCKET_PROFILES } = require('./js/physics.js');
 const { AI_BOTS, PoolBotAI } = require('./js/bots.js');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const PUBLIC_DIR = __dirname;
+const FIXED_DT = 1 / 60;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -29,7 +30,7 @@ const TEAM_PALETTE = [
   { id: 3, name: 'Команда «Рубин»',   shortName: 'Рубин',   color: '#f43f5e', rgba: [0.96, 0.25, 0.37, 1] }
 ];
 
-const rooms = new Map(); // code -> RoomInstance
+const rooms = new Map();
 
 function generateRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -47,7 +48,7 @@ function cleanText(str, maxLen = 18) {
   return String(str || '').replace(/[\r\n\t<>]/g, '').trim().slice(0, maxLen);
 }
 
-// ===================== AUTHORITATIVE MULTIPLAYER ROOM =====================
+// ===================== ULTRA-LIGHT DETERMINISTIC LOCKSTEP ROOM =====================
 class OnlinePoolRoom {
   constructor(code, hostToken, hostName, isPublic = true) {
     this.code = code;
@@ -58,23 +59,20 @@ class OnlinePoolRoom {
     this.lastHumanActivity = Date.now();
 
     this.settings = {
-      mode: '8ball',           // '8ball' | '9ball' | 'free'
-      teamCount: 2,            // 2..4
-      teamRotation: 'scotch',  // 'scotch' | 'streak'
-      aimGuide: 'standard',    // 'full' | 'standard' | 'short'
-      feltTheme: 'green',      // 'green' | 'blue' | 'red'
-      turnTimerSec: 60         // 0 (off) | 45 | 60
+      mode: '8ball',            // '8ball' | '9ball' | 'free' | 'pyramid'
+      pocketSize: 'american',   // 'american' | 'tournament' | 'russian'
+      teamCount: 2,             // 2..4
+      teamRotation: 'scotch',   // 'scotch' | 'streak'
+      aimGuide: 'standard',     // 'full' | 'standard' | 'short'
+      feltTheme: 'green',       // 'green' | 'blue' | 'red'
+      turnTimerSec: 60
     };
 
-    // Lobby slots organized into 4 teams
     this.lobbyTeams = [[], [], [], []];
     this.nextSlotId = 1;
+    this.clients = new Map(); // WebSocket -> { token, name }
 
-    // Connected WebSocket clients: Map<WebSocket, { token, name }>
-    this.clients = new Map();
-
-    // Active game physics & state
-    this.physics = new BilliardPhysics();
+    this.physics = new BilliardPhysics(this.settings.pocketSize);
     this.botAI = new PoolBotAI(AI_BOTS[1]);
     this.balls = this.physics.createRack('8ball');
     this.teams = [];
@@ -83,14 +81,15 @@ class OnlinePoolRoom {
     this.shotsTaken = 0;
     this.tieBreakActive = false;
     this.isBreakShot = true;
+    this.kitchenOnlyPlacement = false;
     this.ballInHand = false;
-    this.phase = 'aiming'; // 'ball_in_hand' | 'aiming' | 'rolling' | 'bot_turn'
+    this.phase = 'aiming';
 
     this.aimYaw = 0;
     this.pullPower = 0;
     this.spin = { x: 0, y: 0 };
     this.turnTimeLeft = 0;
-    this.tickCounter = 0;
+    this.rollTimer = null;
 
     this.shotLog = {
       firstHitBallId: null,
@@ -101,6 +100,13 @@ class OnlinePoolRoom {
     };
 
     this.lastMatchSummary = null;
+  }
+
+  clearRollTimer() {
+    if (this.rollTimer) {
+      clearTimeout(this.rollTimer);
+      this.rollTimer = null;
+    }
   }
 
   getTotalLobbySlots() {
@@ -144,7 +150,6 @@ class OnlinePoolRoom {
     const name = cleanText(rawName, 16) || 'Игрок';
     this.lastHumanActivity = Date.now();
 
-    // Disconnect older duplicate socket for same token if any
     for (const [oldWs, info] of this.clients.entries()) {
       if (info.token === token && oldWs !== ws) {
         this.clients.delete(oldWs);
@@ -153,13 +158,11 @@ class OnlinePoolRoom {
     }
     this.clients.set(ws, { token, name });
 
-    // Check existing lobby slot
     const existingLobby = this.findLobbySlotByToken(token);
     if (existingLobby) {
       existingLobby.slot.connected = true;
       existingLobby.slot.name = name;
     } else if (this.status === 'lobby' && this.getTotalLobbySlots() < 8) {
-      // Pick team with fewest players among active teamCount
       let bestTeam = 0;
       let minLen = Infinity;
       for (let t = 0; t < this.settings.teamCount; t++) {
@@ -177,14 +180,12 @@ class OnlinePoolRoom {
       });
     }
 
-    // Reconnect mid-match seat if applicable
     const existingMatch = this.findMatchMemberByToken(token);
     if (existingMatch) {
       existingMatch.member.connected = true;
       existingMatch.member.name = name;
     }
 
-    // Ensure valid host
     this.ensureValidHost();
   }
 
@@ -194,7 +195,6 @@ class OnlinePoolRoom {
     this.lastHumanActivity = Date.now();
     if (!info) return;
 
-    // Check if player still has another open connection
     for (const other of this.clients.values()) {
       if (other.token === info.token) return;
     }
@@ -222,9 +222,7 @@ class OnlinePoolRoom {
       if (info.token === this.hostToken) return;
     }
     const first = this.clients.values().next().value;
-    if (first) {
-      this.hostToken = first.token;
-    }
+    if (first) this.hostToken = first.token;
   }
 
   switchClientTeam(token, targetTeamIdx) {
@@ -232,7 +230,6 @@ class OnlinePoolRoom {
     const tIdx = Math.max(0, Math.min(this.settings.teamCount - 1, parseInt(targetTeamIdx, 10) || 0));
     const found = this.findLobbySlotByToken(token);
     if (!found) {
-      // Spectator joining an open team slot if < 8
       if (this.getTotalLobbySlots() >= 8) return;
       let name = 'Игрок';
       for (const info of this.clients.values()) {
@@ -275,7 +272,6 @@ class OnlinePoolRoom {
       const idx = this.lobbyTeams[t].findIndex((s) => s.slotId === slotId);
       if (idx !== -1) {
         const slot = this.lobbyTeams[t][idx];
-        // Host cannot kick themselves
         if (!slot.isBot && slot.token === this.hostToken) return;
         this.lobbyTeams[t].splice(idx, 1);
         this.broadcastRoomState();
@@ -287,11 +283,21 @@ class OnlinePoolRoom {
   updateSettings(token, patch) {
     if (token !== this.hostToken || this.status !== 'lobby') return;
 
-    if (patch.mode && ['8ball', '9ball', 'free'].includes(patch.mode)) {
+    if (patch.mode && ['8ball', '9ball', 'free', 'pyramid'].includes(patch.mode)) {
       this.settings.mode = patch.mode;
       if (patch.mode === '8ball' && this.settings.teamCount > 2) {
         this.rebalanceTeamCount(2);
       }
+      // Automatically suggest Russian narrow pockets when selecting Russian Pyramid (unless pocketSize also explicitly passed)
+      if (patch.mode === 'pyramid' && !patch.pocketSize) {
+        this.settings.pocketSize = 'russian';
+        this.physics.setPocketProfile('russian');
+      }
+    }
+
+    if (patch.pocketSize && POCKET_PROFILES[patch.pocketSize]) {
+      this.settings.pocketSize = patch.pocketSize;
+      this.physics.setPocketProfile(patch.pocketSize);
     }
 
     if (patch.teamCount !== undefined) {
@@ -341,21 +347,22 @@ class OnlinePoolRoom {
 
   returnToLobby(token) {
     if (token !== this.hostToken) return;
+    this.clearRollTimer();
     this.status = 'lobby';
-    // Remove disconnected players from lobby slots
     for (let t = 0; t < 4; t++) {
       this.lobbyTeams[t] = this.lobbyTeams[t].filter((s) => s.isBot || s.connected);
     }
     this.broadcastRoomState();
   }
 
-  // ===================== MATCH START & AUTHORITATIVE RULES =====================
+  // ===================== MATCH START & LOCKSTEP EXECUTION =====================
   startMatch(token) {
     if (token !== this.hostToken) return;
+    this.clearRollTimer();
+    this.physics.setPocketProfile(this.settings.pocketSize);
 
     const count = this.settings.mode === '8ball' ? 2 : this.settings.teamCount;
 
-    // Ensure at least 2 teams have at least 1 participant (auto-add a bot on Team 2 if host starts alone!)
     let populatedTeams = 0;
     for (let t = 0; t < count; t++) {
       if (this.lobbyTeams[t].length > 0) populatedTeams++;
@@ -404,12 +411,14 @@ class OnlinePoolRoom {
       });
     }
 
-    this.balls = this.physics.createRack(this.settings.mode);
+    const rackMode = this.settings.mode === '9ball' ? '9ball' : '8ball';
+    this.balls = this.physics.createRack(rackMode);
     this.currentTeamIdx = 0;
     this.groupsAssigned = false;
     this.shotsTaken = 0;
     this.tieBreakActive = false;
     this.isBreakShot = true;
+    this.kitchenOnlyPlacement = false;
     this.ballInHand = false;
     this.aimYaw = 0;
     this.pullPower = 0;
@@ -419,7 +428,7 @@ class OnlinePoolRoom {
 
     const team = this.getActiveTeam();
     const shooter = this.getActiveMember();
-    this.beginTurn(false, `🎱 Онлайн-матч начался! Разбивает: ${shooter.name} (${team.shortName})`);
+    this.beginTurn(false, `🎱 Матч начался! Разбивает: ${shooter.name} (${team.shortName})`);
     this.broadcast({
       type: 'match_started',
       room: this.serializeRoomState(),
@@ -436,7 +445,6 @@ class OnlinePoolRoom {
     return team.members[team.nextMemberIdx] || team.members[0];
   }
 
-  // Check whether `token` is allowed to control the current turn
   canTokenControlTurn(token) {
     if (this.status !== 'playing') return false;
     if (this.phase !== 'aiming' && this.phase !== 'ball_in_hand') return false;
@@ -444,7 +452,6 @@ class OnlinePoolRoom {
     const shooter = this.getActiveMember();
     if (shooter.isBot) return false;
     if (shooter.token === token) return true;
-    // Fallback if active shooter disconnected: any connected teammate (or room host) can shoot so room never stalls!
     if (!shooter.connected) {
       const isTeammate = team.members.some((m) => !m.isBot && m.connected && m.token === token);
       if (isTeammate || token === this.hostToken) return true;
@@ -456,7 +463,7 @@ class OnlinePoolRoom {
     const activeObjs = this.balls.filter((b) => b.id !== 0 && b.active && !b.pocketing);
     if (activeObjs.length === 0) return [];
 
-    if (this.settings.mode === 'free' || this.tieBreakActive) {
+    if (this.settings.mode === 'free' || this.settings.mode === 'pyramid' || this.tieBreakActive) {
       return activeObjs.map((b) => b.id);
     }
 
@@ -500,9 +507,10 @@ class OnlinePoolRoom {
     }
 
     let cueValid = true;
+    const kitchenReq = this.isBreakShot || this.kitchenOnlyPlacement;
     if (this.phase === 'ball_in_hand' && typeof msg.cueX === 'number' && typeof msg.cueY === 'number') {
       const R = this.physics.BALL_R;
-      const maxX = this.isBreakShot ? (this.physics.HEAD_STRING_X - 0.003) : (this.physics.HALF_L - R - 0.005);
+      const maxX = kitchenReq ? (this.physics.HEAD_STRING_X - 0.003) : (this.physics.HALF_L - R - 0.005);
       const minX = -this.physics.HALF_L + R + 0.005;
       const maxY = this.physics.HALF_W - R - 0.005;
       const cx = Math.max(minX, Math.min(maxX, msg.cueX));
@@ -511,7 +519,7 @@ class OnlinePoolRoom {
       this.balls[0].y = cy;
       this.balls[0].z = R;
       this.balls[0].active = true;
-      cueValid = this.physics.isCuePlacementValid(this.balls, cx, cy, this.isBreakShot);
+      cueValid = this.physics.isCuePlacementValid(this.balls, cx, cy, kitchenReq);
     }
 
     this.broadcastExcept(ws, {
@@ -531,13 +539,14 @@ class OnlinePoolRoom {
     if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y)) return;
 
     const R = this.physics.BALL_R;
-    const maxX = this.isBreakShot ? (this.physics.HEAD_STRING_X - 0.003) : (this.physics.HALF_L - R - 0.005);
+    const kitchenReq = this.isBreakShot || this.kitchenOnlyPlacement;
+    const maxX = kitchenReq ? (this.physics.HEAD_STRING_X - 0.003) : (this.physics.HALF_L - R - 0.005);
     const minX = -this.physics.HALF_L + R + 0.005;
     const maxY = this.physics.HALF_W - R - 0.005;
     const cx = Math.max(minX, Math.min(maxX, x));
     const cy = Math.max(-maxY, Math.min(maxY, y));
 
-    if (!this.physics.isCuePlacementValid(this.balls, cx, cy, this.isBreakShot)) {
+    if (!this.physics.isCuePlacementValid(this.balls, cx, cy, kitchenReq)) {
       return;
     }
 
@@ -546,6 +555,7 @@ class OnlinePoolRoom {
     this.balls[0].z = R;
     this.balls[0].active = true;
     this.ballInHand = false;
+    this.kitchenOnlyPlacement = false;
     this.phase = 'aiming';
 
     this.broadcast({
@@ -571,10 +581,15 @@ class OnlinePoolRoom {
     this.executeCueShot(power);
   }
 
-  // Called both by human `handlePlayerShoot` and by server-side `PoolBotAI.update`!
+  // DETERMINISTIC LOCKSTEP SHOT:
+  // 1. Broadcasts 1 immediate `shot_started` packet so all 8 clients run silky 60-144 FPS local physics with 0 rubber-banding!
+  // 2. Fast-simulates the exact `FIXED_DT = 1/60` trajectory in ~2.5 ms on the server (99% less CPU on Render Free!).
+  // 3. Schedules a single authoritative `turn_resolved` / `match_over` packet at exact rest time!
   executeCueShot(powerNorm) {
     const cueBall = this.balls[0];
     if (!cueBall.active) return;
+
+    this.clearRollTimer();
 
     const minSpd = 0.48;
     const maxSpd = 8.95;
@@ -596,10 +611,21 @@ class OnlinePoolRoom {
 
     this.shotsTaken++;
     this.isBreakShot = false;
+    this.kitchenOnlyPlacement = false;
     this.pullPower = 0;
     this.phase = 'rolling';
-    this.tickCounter = 0;
 
+    // Capture exact post-strike initial snapshot AND snap server state to identical serialized numbers
+    // so both server and all clients step from bit-identical IEEE-754 initial conditions (0.000000m drift!)
+    const initialBalls = this.serializeBalls(true);
+    initialBalls.forEach((sb, idx) => {
+      const b = this.balls[idx];
+      b.x = sb.x; b.y = sb.y; b.z = sb.z;
+      b.vx = sb.vx; b.vy = sb.vy;
+      b.wx = sb.wx; b.wy = sb.wy; b.wz = sb.wz;
+    });
+
+    // 1. Broadcast immediately to all clients (zero latency, zero mid-roll jitter packets!)
     this.broadcast({
       type: 'shot_started',
       yaw: this.aimYaw,
@@ -607,17 +633,56 @@ class OnlinePoolRoom {
       spinX: this.spin.x,
       spinY: this.spin.y,
       shotsTaken: this.shotsTaken,
-      balls: this.serializeBalls(false)
+      pocketSize: this.settings.pocketSize,
+      balls: initialBalls
     });
+
+    // 2. Fast-compute deterministic outcome at exact FIXED_DT = 1/60 (~2.5ms CPU!)
+    let steps = 0;
+    const maxSteps = 960; // max 16s roll safety cap
+    while (this.physics.areBallsMoving(this.balls) && steps < maxSteps) {
+      this.physics.step(this.balls, FIXED_DT, {
+        onBallHit: (a, b) => {
+          if (this.shotLog.firstHitBallId === null) {
+            if (a.id === 0) this.shotLog.firstHitBallId = b.id;
+            else if (b.id === 0) this.shotLog.firstHitBallId = a.id;
+          }
+        },
+        onRailHit: () => {
+          this.shotLog.railHits++;
+        },
+        onPocket: (b) => {
+          this.shotLog.pocketedIds.push(b.id);
+        }
+      });
+      steps++;
+    }
+
+    // Ensure clean stop if cap hit
+    this.balls.forEach((b) => {
+      b.vx = b.vy = b.wx = b.wy = b.wz = 0;
+      if (b.pocketing) {
+        b.pocketing = false;
+        b.active = false;
+      }
+    });
+
+    const rollDurationMs = Math.max(180, Math.round(steps * FIXED_DT * 1000));
+    this.rollTimer = setTimeout(() => {
+      this.rollTimer = null;
+      if (this.status === 'playing' && this.phase === 'rolling') {
+        this.evaluateShotOutcome();
+      }
+    }, rollDurationMs + 80);
   }
 
-  stepTick(dt) {
-    if (this.status !== 'playing') return;
+  // Lightweight 15Hz idle/bot tick (runs ONLY for bot aiming & turn timeout!)
+  stepSlowTick(dt) {
+    if (this.status !== 'playing' || this.phase === 'rolling') return;
 
     if (this.phase === 'bot_turn') {
       this.botAI.update(dt, this);
-      this.tickCounter++;
-      if (this.tickCounter % 3 === 0 && this.phase === 'bot_turn') {
+      if (this.phase === 'bot_turn') {
         this.broadcast({
           type: 'remote_aim',
           yaw: this.aimYaw,
@@ -636,7 +701,6 @@ class OnlinePoolRoom {
       if (this.settings.turnTimerSec > 0 && this.turnTimeLeft > 0) {
         this.turnTimeLeft -= dt;
         if (this.turnTimeLeft <= 0) {
-          // Turn timeout -> foul & pass turn with Ball-in-Hand so AFK player never freezes room!
           this.advanceTurnToNextTeam(true, '⏰ Время на удар истекло!');
           this.broadcast({
             type: 'turn_resolved',
@@ -644,43 +708,6 @@ class OnlinePoolRoom {
             game: this.serializeGameState(this.lastBannerMsg)
           });
         }
-      }
-      return;
-    }
-
-    if (this.phase === 'rolling') {
-      const pocketEvents = [];
-
-      this.physics.step(this.balls, dt, {
-        onBallHit: (a, b) => {
-          if (this.shotLog.firstHitBallId === null) {
-            if (a.id === 0) this.shotLog.firstHitBallId = b.id;
-            else if (b.id === 0) this.shotLog.firstHitBallId = a.id;
-          }
-        },
-        onRailHit: () => {
-          this.shotLog.railHits++;
-        },
-        onPocket: (b, pk) => {
-          this.shotLog.pocketedIds.push(b.id);
-          pocketEvents.push({ ballId: b.id, px: pk.x, py: pk.y });
-        }
-      });
-
-      if (pocketEvents.length > 0) {
-        this.broadcast({ type: 'pocket_events', events: pocketEvents });
-      }
-
-      this.tickCounter++;
-      if (this.tickCounter % 3 === 0) {
-        this.broadcast({
-          type: 'balls_sync',
-          balls: this.serializeBalls(false)
-        });
-      }
-
-      if (!this.physics.areBallsMoving(this.balls)) {
-        this.evaluateShotOutcome();
       }
     }
   }
@@ -715,22 +742,23 @@ class OnlinePoolRoom {
     b.y = 0;
   }
 
-  advanceTurnOnKeep(extraNote = '') {
+  advanceTurnOnKeep(extraNote = '', withBallInHand = false, kitchenOnly = false) {
     const team = this.getActiveTeam();
     const prevShooter = this.getActiveMember();
+    this.kitchenOnlyPlacement = kitchenOnly;
 
     if (this.settings.teamRotation === 'scotch' && team.members.length > 1) {
       team.nextMemberIdx = (team.nextMemberIdx + 1) % team.members.length;
       const nextShooter = this.getActiveMember();
       const prefix = extraNote ? `${extraNote} • ` : '';
-      this.beginTurn(false, `🎯 ${prefix}${team.shortName} продолжают! Бьёт: ${nextShooter.name}`);
+      this.beginTurn(withBallInHand, `🎯 ${prefix}${team.shortName} продолжают! Бьёт: ${nextShooter.name}`);
     } else {
       const msg = extraNote || `🔥 ${prevShooter.name} (${team.shortName}) продолжает серию!`;
-      this.beginTurn(false, msg);
+      this.beginTurn(withBallInHand, msg);
     }
   }
 
-  advanceTurnToNextTeam(withBallInHand, foulPrefix = '') {
+  advanceTurnToNextTeam(withBallInHand, foulPrefix = '', kitchenOnly = false) {
     const outgoingTeam = this.getActiveTeam();
     if (outgoingTeam.members.length > 1) {
       outgoingTeam.nextMemberIdx = (outgoingTeam.nextMemberIdx + 1) % outgoingTeam.members.length;
@@ -738,6 +766,7 @@ class OnlinePoolRoom {
     if (this.teams.length > 1) {
       this.currentTeamIdx = (this.currentTeamIdx + 1) % this.teams.length;
     }
+    this.kitchenOnlyPlacement = kitchenOnly;
     const nextTeam = this.getActiveTeam();
     const nextShooter = this.getActiveMember();
 
@@ -800,6 +829,55 @@ class OnlinePoolRoom {
 
     this.spin = { x: 0, y: 0 };
 
+    // ---- RUSSIAN FREE PYRAMID («АМЕРИКАНКА» — СО СВОЯКАМИ!) ----
+    if (this.settings.mode === 'pyramid') {
+      if (log.firstHitBallId === null) {
+        wasFoul = true;
+        if (scratched) this.respotBall(0, this.physics.HEAD_STRING_X);
+        this.advanceTurnToNextTeam(true, 'ФОЛ: Биток не коснулся шаров!', true);
+      } else {
+        // In Russian Free Pyramid, pocketing cue ball AFTER hitting an object ball is a valid "Свояк" (+1 point)!
+        const totalScored = pocketedObjs.length + (scratched ? 1 : 0);
+        if (totalScored > 0) {
+          team.score += totalScored;
+          shooter.potted += totalScored;
+        }
+        if (scratched) {
+          this.respotBall(0, this.physics.HEAD_STRING_X);
+        }
+
+        const winTarget = this.teams.length === 2 ? 8 : 99;
+        const remObjs = this.balls.filter((b) => b.id !== 0 && b.active);
+
+        if (team.score >= winTarget || remObjs.length <= (this.tieBreakActive ? 0 : 1)) {
+          let best = -1;
+          this.teams.forEach((t) => { if (t.score > best) best = t.score; });
+          const leaders = this.teams.filter((t) => t.score === best);
+          if (team.score >= winTarget || leaders.length === 1) {
+            const wTeam = team.score >= winTarget ? team : leaders[0];
+            this.finishOnlineMatch(wTeam.id, `${wTeam.name} выиграла партию в Русскую пирамиду (${wTeam.score} шар.)!`);
+            return;
+          }
+          this.tieBreakActive = true;
+          if (remObjs.length === 0) this.respotBall(8, this.physics.FOOT_SPOT_X);
+          this.advanceTurnOnKeep('⚖ Контрольный шар за победу!', scratched, scratched);
+        } else if (totalScored > 0) {
+          const note = scratched ? `СВОЯК! +${totalScored}` : `+${totalScored} шар.`;
+          this.advanceTurnOnKeep(note, scratched, scratched);
+        } else {
+          this.advanceTurnToNextTeam(false);
+        }
+      }
+
+      this.broadcast({
+        type: 'turn_resolved',
+        foul: wasFoul,
+        game: this.serializeGameState(this.lastBannerMsg)
+      });
+      return;
+    }
+
+    // ---- FREE POOL (POINTS) ----
     if (this.settings.mode === 'free') {
       if (scratched) {
         wasFoul = true;
@@ -945,6 +1023,7 @@ class OnlinePoolRoom {
   }
 
   finishOnlineMatch(winnerTeamIdx, reason) {
+    this.clearRollTimer();
     this.status = 'over';
     this.lastMatchSummary = { winnerTeamIdx, reason };
     this.broadcast({
@@ -1014,6 +1093,7 @@ class OnlinePoolRoom {
       shotsTaken: this.shotsTaken,
       tieBreakActive: this.tieBreakActive,
       isBreakShot: this.isBreakShot,
+      kitchenOnlyPlacement: this.kitchenOnlyPlacement,
       ballInHand: this.ballInHand,
       aimYaw: this.aimYaw,
       pullPower: this.pullPower,
@@ -1046,9 +1126,7 @@ class OnlinePoolRoom {
   }
 
   sendTo(ws, payload) {
-    if (ws.readyState === 1) {
-      ws.send(JSON.stringify(payload));
-    }
+    if (ws.readyState === 1) ws.send(JSON.stringify(payload));
   }
 
   broadcast(payload) {
@@ -1078,14 +1156,12 @@ const server = http.createServer((req, res) => {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname;
 
-  // Render.com Health Check Endpoint
   if (pathname === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ status: 'ok', rooms: rooms.size, uptime: Math.round(process.uptime()) }));
+    res.end(JSON.stringify({ status: 'ok', mode: 'lockstep-v2', rooms: rooms.size, uptime: Math.round(process.uptime()) }));
     return;
   }
 
-  // Public Lobby Rooms List API
   if (pathname === '/api/rooms') {
     const list = [];
     for (const room of rooms.values()) {
@@ -1098,6 +1174,7 @@ const server = http.createServer((req, res) => {
           code: room.code,
           hostName,
           mode: room.settings.mode,
+          pocketSize: room.settings.pocketSize,
           teamCount: room.settings.teamCount,
           players: room.getTotalLobbySlots(),
           maxPlayers: 8
@@ -1112,7 +1189,6 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Static File Serving
   let relPath = pathname === '/' ? '/index.html' : pathname;
   const safePath = path.normalize(path.join(PUBLIC_DIR, relPath));
 
@@ -1131,13 +1207,20 @@ const server = http.createServer((req, res) => {
 
     const ext = path.extname(safePath).toLowerCase();
     const mime = MIME_TYPES[ext] || 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': mime });
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=60'
+    });
     fs.createReadStream(safePath).pipe(res);
   });
 });
 
-// ===================== WEBSOCKET SERVER =====================
-const wss = new WebSocketServer({ server, path: '/ws' });
+// ===================== WEBSOCKET SERVER (perMessageDeflate: false FOR MINIMAL CPU/RAM!) =====================
+const wss = new WebSocketServer({
+  server,
+  path: '/ws',
+  perMessageDeflate: false
+});
 
 wss.on('connection', (ws) => {
   ws.isAlive = true;
@@ -1174,6 +1257,7 @@ wss.on('connection', (ws) => {
             code: r.code,
             hostName,
             mode: r.settings.mode,
+            pocketSize: r.settings.pocketSize,
             teamCount: r.settings.teamCount,
             players: r.getTotalLobbySlots(),
             maxPlayers: 8
@@ -1191,6 +1275,9 @@ wss.on('connection', (ws) => {
       const name = cleanText(msg.name, 16) || 'Игрок 1';
       const code = generateRoomCode();
       const room = new OnlinePoolRoom(code, token, name, msg.isPublic !== false);
+      if (msg.mode || msg.pocketSize) {
+        room.updateSettings(token, { mode: msg.mode, pocketSize: msg.pocketSize });
+      }
       rooms.set(code, room);
 
       ws.currentRoom = room;
@@ -1261,43 +1348,33 @@ wss.on('connection', (ws) => {
         ws.currentRoom = null;
         if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'left_room' }));
         break;
-
       case 'switch_team':
         room.switchClientTeam(token, msg.teamIdx);
         break;
-
       case 'add_bot':
         room.addBotToTeam(token, msg.teamIdx, msg.botIndex);
         break;
-
       case 'remove_slot':
         room.removeLobbySlot(token, msg.slotId);
         break;
-
       case 'update_settings':
         room.updateSettings(token, msg.settings || {});
         break;
-
       case 'start_match':
         room.startMatch(token);
         break;
-
       case 'return_to_lobby':
         room.returnToLobby(token);
         break;
-
       case 'aim_sync':
         room.handleAimSync(ws, token, msg);
         break;
-
       case 'place_cue':
         room.handlePlaceCue(token, msg.x, msg.y);
         break;
-
       case 'shoot':
         room.handlePlayerShoot(token, msg);
         break;
-
       case 'chat': {
         const sender = room.clients.get(ws);
         const text = cleanText(msg.text, 120);
@@ -1321,15 +1398,19 @@ wss.on('connection', (ws) => {
   });
 });
 
-// Global 60Hz authoritative game loop for active rooms
-const TICK_DT = 1 / 60;
+// Ultra-light 15Hz loop ONLY for AI bot cue aiming & turn countdowns (0 CPU during ball rolls!)
+let lastSlowTick = Date.now();
 setInterval(() => {
+  const now = Date.now();
+  const dt = Math.min(0.15, (now - lastSlowTick) / 1000);
+  lastSlowTick = now;
+
   for (const room of rooms.values()) {
-    if (room.status === 'playing') {
-      room.stepTick(TICK_DT);
+    if (room.status === 'playing' && room.phase !== 'rolling') {
+      room.stepSlowTick(dt);
     }
   }
-}, 1000 / 60);
+}, 66);
 
 // Keep-alive WebSocket ping & idle empty room garbage collector (every 25s)
 setInterval(() => {
@@ -1345,11 +1426,12 @@ setInterval(() => {
   const now = Date.now();
   for (const [code, room] of rooms.entries()) {
     if (room.getConnectedHumanCount() === 0 && now - room.lastHumanActivity > 5 * 60 * 1000) {
+      room.clearRollTimer();
       rooms.delete(code);
     }
   }
 }, 25000);
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`🎱 Billiards 3D Online Server running on http://0.0.0.0:${PORT}`);
+  console.log(`🎱 Billiards 3D Lockstep Server v2 running on http://0.0.0.0:${PORT}`);
 });

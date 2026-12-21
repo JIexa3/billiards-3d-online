@@ -2,6 +2,8 @@
   'use strict';
   window.Pool3D = window.Pool3D || {};
 
+  const FIXED_DT = 1 / 60;
+
   const TEAM_PALETTE = [
     { id: 0, name: 'Команда «Синие»',   shortName: 'Синие',   color: '#38bdf8', rgba: [0.22, 0.74, 0.97, 1] },
     { id: 1, name: 'Команда «Золотые»', shortName: 'Золотые', color: '#f59e0b', rgba: [0.96, 0.62, 0.04, 1] },
@@ -22,24 +24,27 @@
       this.glCanvas = document.getElementById('glCanvas');
       this.hudCanvas = document.getElementById('hudCanvas');
 
-      this.physics = new window.Pool3D.BilliardPhysics();
+      this.physics = new window.Pool3D.BilliardPhysics('american');
       this.renderer = new window.Pool3D.BilliardRenderer3D(this.glCanvas, this.hudCanvas, this.physics);
       this.botAI = new window.Pool3D.PoolBotAI(window.Pool3D.AI_BOTS[1]);
       this.net = new window.Pool3D.OnlineNetworkClient();
 
       this.settings = {
-        mode: '8ball',
+        mode: '8ball',            // '8ball' | '9ball' | 'free' | 'pyramid'
+        pocketSize: 'american',   // 'american' | 'tournament' | 'russian'
         opponent: 'online',       // 'online' | 'teams' | 'bot' | 'solo'
         teamRotation: 'scotch',
         botIndex: 1,
         aimGuide: 'standard',
-        feltTheme: 'green'
+        feltTheme: 'green',
+        lockCursor: true          // Pointer Lock: keep mouse cursor strictly inside game screen!
       };
 
-      // Online room state
+      this.isPointerLocked = false;
       this.isOnlineMatch = false;
       this.onlineRoom = null;
       this.remoteAimTarget = null;
+      this.onlinePhysAccum = 0;
       this.turnTimeLeft = 0;
 
       // Offline Lobby Team Roster Configuration (up to 8 players)
@@ -47,7 +52,6 @@
       this.lobbyTeams = [];
       this.applyTeamPreset('4v4');
 
-      // Active match state
       this.state = 'menu';        // 'menu' | 'playing' | 'paused' | 'over'
       this.phase = 'aiming';      // 'ball_in_hand' | 'aiming' | 'rolling' | 'bot_turn'
 
@@ -59,6 +63,7 @@
       this.tieBreakActive = false;
 
       this.isBreakShot = true;
+      this.kitchenOnlyPlacement = false;
       this.ballInHand = false;
       this.cuePlacementValid = true;
 
@@ -70,13 +75,15 @@
       this.mouse = {
         x: window.innerWidth * 0.5,
         y: window.innerHeight * 0.5,
+        vx: window.innerWidth * 0.5, // Clamped virtual cursor X (stays strictly inside window!)
+        vy: window.innerHeight * 0.5, // Clamped virtual cursor Y
         pullingCue: false,
-        pullStartX: 0,
-        pullStartY: 0,
+        pullAccumX: 0,
+        pullAccumY: 0,
         rightDragging: false,
         orbitDragging: false,
-        lastX: 0,
-        lastY: 0,
+        lastX: window.innerWidth * 0.5,
+        lastY: window.innerHeight * 0.5,
         shiftFine: false
       };
 
@@ -102,22 +109,66 @@
       requestAnimationFrame((t) => this.loop(t));
     }
 
+    // ===================== POINTER LOCK (KEEP CURSOR INSIDE SCREEN) =====================
+    tryEngagePointerLock() {
+      if (!this.settings.lockCursor || this.state !== 'playing') return;
+      if (document.pointerLockElement === this.hudCanvas) return;
+      if (this.hudCanvas.requestPointerLock) {
+        try {
+          const res = this.hudCanvas.requestPointerLock();
+          if (res && typeof res.catch === 'function') res.catch(() => {});
+        } catch (_) {}
+      }
+    }
+
+    releasePointerLock() {
+      if (document.pointerLockElement && document.exitPointerLock) {
+        try { document.exitPointerLock(); } catch (_) {}
+      }
+    }
+
+    syncPointerLockUI() {
+      this.isPointerLocked = document.pointerLockElement === this.hudCanvas;
+      const hudLockBtn = document.getElementById('cursorLockHudBtn');
+      if (hudLockBtn) {
+        hudLockBtn.classList.toggle('active-cam', this.settings.lockCursor);
+        hudLockBtn.textContent = this.settings.lockCursor
+          ? (this.isPointerLocked ? '🔒 В окне (L)' : '🔒 Курсор (L)')
+          : '🔓 Своб. (L)';
+      }
+      const menuLockBtn = document.getElementById('menuLockCursorBtn');
+      if (menuLockBtn) {
+        menuLockBtn.classList.toggle('active', this.settings.lockCursor);
+        menuLockBtn.textContent = this.settings.lockCursor ? '🔒 ВКЛ (не уходит за экран)' : '🔓 ВЫКЛ';
+      }
+    }
+
+    setPocketSizeProfile(pocketKey, sendToServer = true) {
+      if (!window.Pool3D.POCKET_PROFILES[pocketKey]) return;
+      const changed = this.physics.pocketProfileKey !== pocketKey || this.settings.pocketSize !== pocketKey;
+      this.settings.pocketSize = pocketKey;
+      if (changed) {
+        this.physics.setPocketProfile(pocketKey);
+        this.renderer.rebuildPocketGeometry();
+      }
+      document.querySelectorAll('[data-pocket-opt]').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-pocket-opt') === pocketKey);
+      });
+
+      if (sendToServer && this.settings.opponent === 'online' && this.onlineRoom && this.isOnlineHost()) {
+        this.net.send({ type: 'update_settings', settings: { pocketSize: pocketKey } });
+      }
+    }
+
     // ===================== ONLINE MULTIPLAYER NETWORKING =====================
     checkInviteUrlParam() {
       const nickInput = document.getElementById('onlineNickInput');
-      if (nickInput && this.net.playerName) {
-        nickInput.value = this.net.playerName;
-      }
+      if (nickInput && this.net.playerName) nickInput.value = this.net.playerName;
 
       const srvInput = document.getElementById('customServerInput');
       const srvRow = document.getElementById('customServerRow');
-      if (srvInput) {
-        srvInput.value = this.net.customServerUrl;
-      }
-      // Show custom server input automatically if opened from file://
-      if (srvRow && !this.net.isHostedHttp()) {
-        srvRow.classList.remove('hidden');
-      }
+      if (srvInput) srvInput.value = this.net.customServerUrl;
+      if (srvRow && !this.net.isHostedHttp()) srvRow.classList.remove('hidden');
 
       try {
         const params = new URLSearchParams(window.location.search);
@@ -130,7 +181,6 @@
         }
       } catch (_) {}
 
-      // If hosted on HTTP/HTTPS (Render or localhost), fetch open public rooms list automatically
       if (this.net.isHostedHttp()) {
         this.refreshPublicRoomsList();
       }
@@ -168,6 +218,10 @@
     }
 
     bindNetworkEvents() {
+      this.net.on('ping_update', () => {
+        if (this.isOnlineMatch) this.updateHUD();
+      });
+
       this.net.on('status', (st) => {
         if (st.state === 'connecting') {
           this.setOnlineStatusText(`Подключение к серверу...`, '#facc15');
@@ -190,7 +244,7 @@
                   });
                 });
               }
-            }, 1600);
+            }, 1500);
           }
         }
       });
@@ -206,29 +260,31 @@
 
       this.net.on('room_joined', (msg) => {
         this.onlineRoom = msg.room;
+        if (msg.room && msg.room.settings && msg.room.settings.pocketSize) {
+          this.setPocketSizeProfile(msg.room.settings.pocketSize, false);
+        }
         this.renderOnlineWaitingRoom();
 
         document.getElementById('onlineEntryPanel').classList.add('hidden');
         document.getElementById('onlineRoomLobby').classList.remove('hidden');
         document.getElementById('chatWidget').classList.remove('hidden');
 
-        // Update URL bar cleanly so user can copy browser URL directly too
         if (this.net.isHostedHttp()) {
-          try {
-            window.history.replaceState({}, '', `?room=${msg.room.code}`);
-          } catch (_) {}
+          try { window.history.replaceState({}, '', `?room=${msg.room.code}`); } catch (_) {}
         }
 
         if (msg.game && msg.room.status !== 'lobby') {
-          // Joined / reconnected into an active match!
           this.enterOnlineMatchFromServer(msg.game);
         }
       });
 
       this.net.on('room_state', (msg) => {
         this.onlineRoom = msg.room;
+        if (msg.room && msg.room.settings && msg.room.settings.pocketSize) {
+          this.setPocketSizeProfile(msg.room.settings.pocketSize, false);
+        }
         if (msg.room.status === 'lobby' && this.isOnlineMatch) {
-          // Host returned room back to lobby
+          this.releasePointerLock();
           this.isOnlineMatch = false;
           this.state = 'menu';
           document.getElementById('gameOverModal').classList.add('hidden');
@@ -267,19 +323,27 @@
         this.balls[0].z = this.physics.BALL_R;
         this.balls[0].active = true;
         this.ballInHand = false;
+        this.kitchenOnlyPlacement = false;
         this.phase = 'aiming';
         window.Pool3D.sound.playRailBounce(0.9);
         this.updateHUD();
       });
 
+      // Deterministic Lockstep Shot Start: 0 mid-roll network packets, 100% smooth local 60Hz roll!
       this.net.on('shot_started', (msg) => {
         if (!this.isOnlineMatch) return;
+        if (msg.pocketSize) {
+          this.setPocketSizeProfile(msg.pocketSize, false);
+        }
         this.remoteAimTarget = null;
         this.aimYaw = msg.yaw;
         this.spin.x = msg.spinX || 0;
         this.spin.y = msg.spinY || 0;
         this.shotsTaken = msg.shotsTaken || (this.shotsTaken + 1);
         this.isBreakShot = false;
+        this.kitchenOnlyPlacement = false;
+        this.onlinePhysAccum = 0;
+
         this.applyServerBallsSnapshot(msg.balls, true);
 
         window.Pool3D.sound.playCueStrike(msg.power || 0.6);
@@ -289,24 +353,6 @@
         this.updateSpinIndicatorUI();
         this.phase = 'rolling';
         this.updateHUD();
-      });
-
-      this.net.on('balls_sync', (msg) => {
-        if (!this.isOnlineMatch || this.phase !== 'rolling') return;
-        this.applyServerBallsSnapshot(msg.balls, false);
-      });
-
-      this.net.on('pocket_events', (msg) => {
-        if (!this.isOnlineMatch) return;
-        window.Pool3D.sound.playPocketDrop();
-        const team = this.getActiveTeam();
-        (msg.events || []).forEach((ev) => {
-          if (ev.ballId === 0) {
-            this.renderer.addFloatingText('БИТОК В ЛУЗЕ!', ev.px * 0.85, ev.py * 0.85, 0.08, '#ef4444');
-          } else {
-            this.renderer.addFloatingText(`+Шар №${ev.ballId}`, ev.px * 0.85, ev.py * 0.85, 0.08, team ? team.color : '#facc15');
-          }
-        });
       });
 
       this.net.on('turn_resolved', (msg) => {
@@ -353,12 +399,21 @@
     applyAuthoritativeGameState(g) {
       if (!g) return;
       this.remoteAimTarget = null;
+      this.onlinePhysAccum = 0;
 
+      if (g.settings.pocketSize) {
+        this.setPocketSizeProfile(g.settings.pocketSize, false);
+      }
       this.settings.mode = g.settings.mode;
       this.settings.teamRotation = g.settings.teamRotation;
       this.settings.aimGuide = g.settings.aimGuide;
       this.settings.feltTheme = g.settings.feltTheme;
       this.renderer.setFeltTheme(this.settings.feltTheme);
+
+      // Rebuild ball list cleanly if rack ball count differs (e.g. 9-Ball vs 8-Ball/Pyramid)
+      if (Array.isArray(g.balls) && g.balls.length !== this.balls.length) {
+        this.balls = this.physics.createRack(g.settings.mode === '9ball' ? '9ball' : '8ball');
+      }
 
       this.teams = g.teams;
       this.currentTeamIdx = g.currentTeamIdx;
@@ -366,6 +421,7 @@
       this.shotsTaken = g.shotsTaken;
       this.tieBreakActive = g.tieBreakActive;
       this.isBreakShot = g.isBreakShot;
+      this.kitchenOnlyPlacement = !!g.kitchenOnlyPlacement;
       this.ballInHand = g.ballInHand;
       this.phase = g.phase;
       this.aimYaw = g.aimYaw;
@@ -387,7 +443,7 @@
       this.updateHUD();
     }
 
-    applyServerBallsSnapshot(serverBalls, hardSnap = false) {
+    applyServerBallsSnapshot(serverBalls, hardSnap = true) {
       if (!Array.isArray(serverBalls)) return;
       serverBalls.forEach((sb) => {
         const local = this.balls.find((b) => b.id === sb.id);
@@ -395,20 +451,16 @@
 
         local.active = sb.active;
         local.pocketing = sb.pocketing;
+        if (!sb.pocketing) local.pocketAnim = 0;
         local.vx = sb.vx;
         local.vy = sb.vy;
         local.wx = sb.wx;
         local.wy = sb.wy;
         local.wz = sb.wz;
 
-        if (hardSnap || Math.hypot(sb.x - local.x, sb.y - local.y) > 0.08) {
+        if (hardSnap) {
           local.x = sb.x;
           local.y = sb.y;
-          local.z = sb.z;
-        } else {
-          // Smooth sub-millimeter blend during 60Hz local prediction
-          local.x += (sb.x - local.x) * 0.45;
-          local.y += (sb.y - local.y) * 0.45;
           local.z = sb.z;
         }
 
@@ -438,11 +490,12 @@
         box.innerHTML = `<div class="empty-rooms">Пока нет открытых комнат — нажмите «Создать комнату» и скиньте ссылку друзьям!</div>`;
         return;
       }
-      const modeNames = { '8ball': '8-Ball', '9ball': '9-Ball', 'free': 'Свободный' };
+      const modeNames = { '8ball': '8-Ball', '9ball': '9-Ball', 'free': 'Свободный', 'pyramid': 'Рус. пирамида' };
+      const pockNames = { american: 'Амер. лузы', tournament: 'Турнир.', russian: 'Рус. узкие' };
       box.innerHTML = roomsList.map((r) => `
         <div class="pub-room-row">
           <span class="pub-code">${r.code}</span>
-          <span>Хост: <strong>${r.hostName}</strong> • ${modeNames[r.mode] || r.mode} (${r.teamCount} ком.)</span>
+          <span>Хост: <strong>${r.hostName}</strong> • ${modeNames[r.mode] || r.mode} • ${pockNames[r.pocketSize] || ''}</span>
           <span class="pub-cnt">${r.players}/${r.maxPlayers} чел.</span>
           <button type="button" class="chip active" data-quick-join="${r.code}">Войти</button>
         </div>
@@ -465,6 +518,8 @@
           type: 'create_room',
           name,
           token: this.net.token,
+          mode: this.settings.mode,
+          pocketSize: this.settings.pocketSize,
           isPublic: true
         });
       });
@@ -498,12 +553,11 @@
 
     readAndSaveCustomServer() {
       const inp = document.getElementById('customServerInput');
-      if (inp) {
-        this.net.saveServerUrl(inp.value);
-      }
+      if (inp) this.net.saveServerUrl(inp.value);
     }
 
     leaveOnlineRoomLocal() {
+      this.releasePointerLock();
       this.net.send({ type: 'leave_room' });
       this.onlineRoom = null;
       this.isOnlineMatch = false;
@@ -527,7 +581,6 @@
       room.lobbyTeams.forEach((t) => { totalSlots += t.slots.length; });
       document.getElementById('onlinePlayersCountBadge').textContent = `В комнате: ${totalSlots} / 8`;
 
-      // Sync room settings chips state
       document.querySelectorAll('[data-online-teamcount]').forEach((b) => {
         const tc = parseInt(b.getAttribute('data-online-teamcount'), 10);
         b.classList.toggle('active', tc === room.settings.teamCount);
@@ -539,6 +592,9 @@
       });
       document.querySelectorAll('[data-game-mode]').forEach((b) => {
         b.classList.toggle('active', b.getAttribute('data-game-mode') === room.settings.mode);
+      });
+      document.querySelectorAll('[data-pocket-opt]').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-pocket-opt') === room.settings.pocketSize);
       });
 
       const startBtn = document.getElementById('startMatchBtn');
@@ -623,15 +679,12 @@
         div.appendChild(strong);
         div.appendChild(document.createTextNode(msg.text));
 
-        // If short emoji reaction during match, also pop toast!
         if (this.state === 'playing' && msg.text.length <= 16) {
           this.showBanner(`${msg.sender}: ${msg.text}`, '#38bdf8');
         }
       }
       log.appendChild(div);
-      while (log.children.length > 35) {
-        log.removeChild(log.firstChild);
-      }
+      while (log.children.length > 35) log.removeChild(log.firstChild);
       log.scrollTop = log.scrollHeight;
     }
 
@@ -783,7 +836,9 @@
     getLegalTargetIdsForTeam(teamIdx) {
       const activeObjs = this.balls.filter((b) => b.id !== 0 && b.active && !b.pocketing);
       if (activeObjs.length === 0) return [];
-      if (this.settings.mode === 'free' || this.tieBreakActive) return activeObjs.map((b) => b.id);
+      if (this.settings.mode === 'free' || this.settings.mode === 'pyramid' || this.tieBreakActive) {
+        return activeObjs.map((b) => b.id);
+      }
 
       if (this.settings.mode === '9ball') {
         let minId = 99;
@@ -807,14 +862,30 @@
       return this.getLegalTargetIdsForTeam(this.currentTeamIdx);
     }
 
-    // ===================== MOUSE & KEYBOARD CONTROLS =====================
+    // ===================== MOUSE, POINTER LOCK & KEYBOARD CONTROLS =====================
     bindInput() {
-      window.addEventListener('resize', () => this.renderer.resize());
+      window.addEventListener('resize', () => {
+        this.renderer.resize();
+        this.mouse.vx = Math.min(this.renderer.width - 12, Math.max(12, this.mouse.vx));
+        this.mouse.vy = Math.min(this.renderer.height - 12, Math.max(12, this.mouse.vy));
+      });
+
+      document.addEventListener('pointerlockchange', () => {
+        this.syncPointerLockUI();
+      });
+
       this.hudCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
       this.hudCanvas.addEventListener('pointerdown', (e) => {
         window.Pool3D.sound.init();
         if (this.state !== 'playing') return;
+
+        // Engage Pointer Lock so cursor never leaves window boundaries!
+        if (this.settings.lockCursor && document.pointerLockElement !== this.hudCanvas) {
+          this.mouse.vx = e.clientX;
+          this.mouse.vy = e.clientY;
+          this.tryEngagePointerLock();
+        }
 
         this.mouse.lastX = e.clientX;
         this.mouse.lastY = e.clientY;
@@ -832,19 +903,21 @@
 
         if (e.button !== 0) return;
 
-        // If balls are rolling or it's another friend's / bot's turn, LMB freely orbits camera!
         if (this.phase === 'rolling' || !this.canControlActiveTurn()) {
           this.mouse.orbitDragging = true;
           return;
         }
 
         if (this.phase === 'ball_in_hand') {
-          this.updateBallInHandFromMouse(e.clientX, e.clientY);
+          const px = this.isPointerLocked ? this.mouse.vx : e.clientX;
+          const py = this.isPointerLocked ? this.mouse.vy : e.clientY;
+          this.updateBallInHandFromMouse(px, py);
           if (this.cuePlacementValid) {
             if (this.isOnlineMatch) {
               this.net.send({ type: 'place_cue', x: this.balls[0].x, y: this.balls[0].y });
             } else {
               this.ballInHand = false;
+              this.kitchenOnlyPlacement = false;
               this.phase = 'aiming';
               this.autoAlignCueToBestTarget();
               window.Pool3D.sound.playRailBounce(0.9);
@@ -858,20 +931,31 @@
 
         if (this.phase === 'aiming') {
           this.mouse.pullingCue = true;
-          this.mouse.pullStartX = e.clientX;
-          this.mouse.pullStartY = e.clientY;
+          this.mouse.pullAccumX = 0;
+          this.mouse.pullAccumY = 0;
           this.pullPower = 0;
           this.updatePowerUI();
         }
       });
 
       window.addEventListener('pointermove', (e) => {
-        const dx = e.clientX - this.mouse.lastX;
-        const dy = e.clientY - this.mouse.lastY;
+        const locked = document.pointerLockElement === this.hudCanvas;
+        const dx = locked ? (e.movementX || 0) : (e.clientX - this.mouse.lastX);
+        const dy = locked ? (e.movementY || 0) : (e.clientY - this.mouse.lastY);
+
         this.mouse.lastX = e.clientX;
         this.mouse.lastY = e.clientY;
         this.mouse.x = e.clientX;
         this.mouse.y = e.clientY;
+
+        // Keep virtual cursor strictly clamped within [12..width-12, 12..height-12]!
+        if (locked) {
+          this.mouse.vx = Math.max(12, Math.min(this.renderer.width - 12, this.mouse.vx + dx));
+          this.mouse.vy = Math.max(12, Math.min(this.renderer.height - 12, this.mouse.vy + dy));
+        } else {
+          this.mouse.vx = Math.max(12, Math.min(this.renderer.width - 12, e.clientX));
+          this.mouse.vy = Math.max(12, Math.min(this.renderer.height - 12, e.clientY));
+        }
 
         if (this.state !== 'playing') return;
 
@@ -899,12 +983,15 @@
         if (!this.canControlActiveTurn()) return;
 
         if (this.phase === 'ball_in_hand') {
-          this.updateBallInHandFromMouse(e.clientX, e.clientY);
+          this.updateBallInHandFromMouse(this.mouse.vx, this.mouse.vy);
           this.syncMyOnlineAim();
           return;
         }
 
         if (this.phase === 'aiming' && this.mouse.pullingCue) {
+          this.mouse.pullAccumX += dx;
+          this.mouse.pullAccumY += dy;
+
           const cueBall = this.balls[0];
           const pBall = this.renderer.projectToScreen(cueBall.x, cueBall.y, this.physics.BALL_R);
           const pBehind = this.renderer.projectToScreen(
@@ -917,8 +1004,8 @@
           const dirY = pBehind.y - pBall.y;
           const dirLen = Math.hypot(dirX, dirY);
 
-          const dragX = e.clientX - this.mouse.pullStartX;
-          const dragY = e.clientY - this.mouse.pullStartY;
+          const dragX = this.mouse.pullAccumX;
+          const dragY = this.mouse.pullAccumY;
 
           let pullPx;
           if (dirLen > 12) {
@@ -934,9 +1021,9 @@
           return;
         }
 
-        if (this.phase === 'aiming' && !this.mouse.pullingCue && e.target === this.hudCanvas) {
+        if (this.phase === 'aiming' && !this.mouse.pullingCue && (locked || e.target === this.hudCanvas)) {
           if (this.renderer.cam.topView) {
-            const wp = this.renderer.screenToWorldPlane(e.clientX, e.clientY, this.physics.BALL_R);
+            const wp = this.renderer.screenToWorldPlane(this.mouse.vx, this.mouse.vy, this.physics.BALL_R);
             const cueBall = this.balls[0];
             if (Math.hypot(wp.x - cueBall.x, wp.y - cueBall.y) > 0.03) {
               this.aimYaw = Math.atan2(wp.y - cueBall.y, wp.x - cueBall.x);
@@ -978,6 +1065,35 @@
         if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
         if (e.key === 'Shift') this.mouse.shiftFine = true;
 
+        // Toggle cursor confinement inside screen (hotkey L)
+        if (e.code === 'KeyL') {
+          this.toggleCursorLockSetting();
+          return;
+        }
+
+        // Adjust Cue Ball Spin (WASD / Arrow Keys + R reset) without even unlocking the mouse!
+        if (this.state === 'playing' && this.canControlActiveTurn()) {
+          let spinChanged = false;
+          const step = 0.16;
+          if (e.code === 'KeyW' || e.code === 'ArrowUp')    { this.spin.y += step; spinChanged = true; }
+          if (e.code === 'KeyS' || e.code === 'ArrowDown')  { this.spin.y -= step; spinChanged = true; }
+          if (e.code === 'KeyA' || e.code === 'ArrowLeft')  { this.spin.x -= step; spinChanged = true; }
+          if (e.code === 'KeyD' || e.code === 'ArrowRight') { this.spin.x += step; spinChanged = true; }
+          if (e.code === 'KeyR') { this.spin.x = 0; this.spin.y = 0; spinChanged = true; }
+
+          if (spinChanged) {
+            e.preventDefault();
+            const mag = Math.hypot(this.spin.x, this.spin.y);
+            if (mag > 1) {
+              this.spin.x /= mag;
+              this.spin.y /= mag;
+            }
+            this.updateSpinIndicatorUI();
+            this.syncMyOnlineAim();
+            return;
+          }
+        }
+
         if (e.code === 'KeyV') {
           if (this.state === 'playing') this.toggleCameraViewUI();
         } else if (e.code === 'Escape' || e.code === 'KeyP') {
@@ -1001,6 +1117,22 @@
       window.addEventListener('keyup', (e) => {
         if (e.key === 'Shift') this.mouse.shiftFine = false;
       });
+    }
+
+    toggleCursorLockSetting() {
+      this.settings.lockCursor = !this.settings.lockCursor;
+      if (!this.settings.lockCursor) {
+        this.releasePointerLock();
+      } else if (this.state === 'playing') {
+        this.tryEngagePointerLock();
+      }
+      this.syncPointerLockUI();
+      this.showBanner(
+        this.settings.lockCursor
+          ? '🔒 Удержание курсора в окне включено (кликните по столу; Esc/L — освободить)'
+          : '🔓 Свободный курсор включён',
+        '#38bdf8'
+      );
     }
 
     syncMyOnlineAim() {
@@ -1034,7 +1166,8 @@
     updateBallInHandFromMouse(clientX, clientY) {
       const wp = this.renderer.screenToWorldPlane(clientX, clientY, this.physics.BALL_R);
       const R = this.physics.BALL_R;
-      const maxX = this.isBreakShot ? (this.physics.HEAD_STRING_X - 0.003) : (this.physics.HALF_L - R - 0.005);
+      const kitchenReq = this.isBreakShot || this.kitchenOnlyPlacement;
+      const maxX = kitchenReq ? (this.physics.HEAD_STRING_X - 0.003) : (this.physics.HALF_L - R - 0.005);
       const minX = -this.physics.HALF_L + R + 0.005;
       const maxY = this.physics.HALF_W - R - 0.005;
 
@@ -1048,7 +1181,7 @@
       cue.y = cy;
       cue.z = R;
 
-      this.cuePlacementValid = this.physics.isCuePlacementValid(this.balls, cx, cy, this.isBreakShot);
+      this.cuePlacementValid = this.physics.isCuePlacementValid(this.balls, cx, cy, kitchenReq);
     }
 
     autoAlignCueToBestTarget() {
@@ -1108,8 +1241,18 @@
         b.classList.toggle('active', b.getAttribute('data-game-mode') === mode);
       });
 
+      // Selecting Russian Pyramid automatically pre-selects authentic narrow Russian pockets!
+      if (mode === 'pyramid' && this.settings.pocketSize !== 'russian') {
+        this.setPocketSizeProfile('russian', false);
+      } else if (mode === '8ball' && this.settings.pocketSize === 'russian') {
+        this.setPocketSizeProfile('american', false);
+      }
+
       if (this.settings.opponent === 'online' && this.onlineRoom && this.isOnlineHost()) {
-        this.net.send({ type: 'update_settings', settings: { mode } });
+        this.net.send({
+          type: 'update_settings',
+          settings: { mode, pocketSize: this.settings.pocketSize }
+        });
         return;
       }
 
@@ -1133,9 +1276,24 @@
         btn.addEventListener('click', () => this.setGameModeUI(btn.getAttribute('data-game-mode')));
       });
 
+      document.querySelectorAll('[data-pocket-opt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.setPocketSizeProfile(btn.getAttribute('data-pocket-opt'), true);
+        });
+      });
+
       document.querySelectorAll('[data-opp-type]').forEach((btn) => {
         btn.addEventListener('click', () => this.selectOpponentTabUI(btn.getAttribute('data-opp-type')));
       });
+
+      const menuLockBtn = document.getElementById('menuLockCursorBtn');
+      if (menuLockBtn) {
+        menuLockBtn.addEventListener('click', () => this.toggleCursorLockSetting());
+      }
+      const hudLockBtn = document.getElementById('cursorLockHudBtn');
+      if (hudLockBtn) {
+        hudLockBtn.addEventListener('click', () => this.toggleCursorLockSetting());
+      }
 
       // Online Lobby Buttons
       document.getElementById('createRoomBtn').addEventListener('click', () => {
@@ -1489,6 +1647,7 @@
 
     togglePause(pause) {
       if (pause) {
+        this.releasePointerLock();
         if (!this.isOnlineMatch) this.state = 'paused';
         document.getElementById('pauseModal').classList.remove('hidden');
       } else {
@@ -1499,6 +1658,7 @@
     }
 
     returnToMenu() {
+      this.releasePointerLock();
       if (this.isOnlineMatch) {
         if (this.isOnlineHost()) {
           this.net.send({ type: 'return_to_lobby' });
@@ -1540,16 +1700,20 @@
     startNewMatch() {
       this.isOnlineMatch = false;
       document.getElementById('chatWidget').classList.add('hidden');
+      this.physics.setPocketProfile(this.settings.pocketSize);
+      this.renderer.rebuildPocketGeometry();
       this.renderer.setFeltTheme(this.settings.feltTheme);
       this.buildMatchTeamsFromSettings();
 
-      this.balls = this.physics.createRack(this.settings.mode);
+      const rackMode = this.settings.mode === '9ball' ? '9ball' : '8ball';
+      this.balls = this.physics.createRack(rackMode);
       this.currentTeamIdx = 0;
       this.groupsAssigned = false;
       this.shotsTaken = 0;
       this.tieBreakActive = false;
 
       this.isBreakShot = true;
+      this.kitchenOnlyPlacement = false;
       this.ballInHand = false;
 
       this.aimYaw = 0;
@@ -1570,6 +1734,7 @@
       document.getElementById('gameHUD').classList.remove('hidden');
 
       this.state = 'playing';
+      this.syncPointerLockUI();
       const team = this.getActiveTeam();
       const shooter = this.getActiveMember();
       this.beginTurn(false, `🎱 Разбой пирамиды! Бьёт: ${shooter.name} (${team.shortName})`);
@@ -1600,6 +1765,7 @@
 
       this.shotsTaken++;
       this.isBreakShot = false;
+      this.kitchenOnlyPlacement = false;
       this.cueStrikeAnim = 1.0;
       this.pullPower = 0;
       this.updatePowerUI();
@@ -1621,15 +1787,23 @@
     }
 
     onPocketEvent(ball, pocket) {
-      if (this.isOnlineMatch) return; // Authoritative pocket events come from server in online mode
-      this.shotLog.pocketedIds.push(ball.id);
+      if (!this.isOnlineMatch) {
+        this.shotLog.pocketedIds.push(ball.id);
+      }
       window.Pool3D.sound.playPocketDrop();
 
+      const team = this.getActiveTeam();
       if (ball.id === 0) {
-        this.renderer.addFloatingText('БИТОК В ЛУЗЕ!', pocket.x * 0.85, pocket.y * 0.85, 0.08, '#ef4444');
+        const isPyramidSvoyak = this.settings.mode === 'pyramid';
+        this.renderer.addFloatingText(
+          isPyramidSvoyak ? 'СВОЯК!' : 'БИТОК В ЛУЗЕ!',
+          pocket.x * 0.85,
+          pocket.y * 0.85,
+          0.08,
+          isPyramidSvoyak ? '#facc15' : '#ef4444'
+        );
       } else {
-        const team = this.getActiveTeam();
-        this.renderer.addFloatingText(`+Шар №${ball.id}`, pocket.x * 0.85, pocket.y * 0.85, 0.08, team.color);
+        this.renderer.addFloatingText(`+Шар №${ball.id}`, pocket.x * 0.85, pocket.y * 0.85, 0.08, team ? team.color : '#facc15');
       }
     }
 
@@ -1663,9 +1837,10 @@
       b.y = 0;
     }
 
-    advanceTurnOnKeep(extraNote = '') {
+    advanceTurnOnKeep(extraNote = '', withBallInHand = false, kitchenOnly = false) {
       const team = this.getActiveTeam();
       const prevShooter = this.getActiveMember();
+      this.kitchenOnlyPlacement = kitchenOnly;
 
       if (this.settings.opponent === 'teams' &&
           this.settings.teamRotation === 'scotch' &&
@@ -1673,14 +1848,14 @@
         team.nextMemberIdx = (team.nextMemberIdx + 1) % team.members.length;
         const nextShooter = this.getActiveMember();
         const prefix = extraNote ? `${extraNote} • ` : '';
-        this.beginTurn(false, `🎯 ${prefix}${team.shortName} продолжают! Бьёт напарник: ${nextShooter.name}`);
+        this.beginTurn(withBallInHand, `🎯 ${prefix}${team.shortName} продолжают! Бьёт напарник: ${nextShooter.name}`);
       } else {
         const msg = extraNote || `🔥 ${prevShooter.name} (${team.shortName}) продолжает серию!`;
-        this.beginTurn(false, msg);
+        this.beginTurn(withBallInHand, msg);
       }
     }
 
-    advanceTurnToNextTeam(withBallInHand, foulPrefix = '') {
+    advanceTurnToNextTeam(withBallInHand, foulPrefix = '', kitchenOnly = false) {
       const outgoingTeam = this.getActiveTeam();
       if (outgoingTeam.members.length > 1) {
         outgoingTeam.nextMemberIdx = (outgoingTeam.nextMemberIdx + 1) % outgoingTeam.members.length;
@@ -1688,6 +1863,7 @@
       if (this.teams.length > 1) {
         this.currentTeamIdx = (this.currentTeamIdx + 1) % this.teams.length;
       }
+      this.kitchenOnlyPlacement = kitchenOnly;
 
       const nextTeam = this.getActiveTeam();
       const nextShooter = this.getActiveMember();
@@ -1711,6 +1887,55 @@
       this.spin.x = 0;
       this.spin.y = 0;
       this.updateSpinIndicatorUI();
+
+      // ---- RUSSIAN FREE PYRAMID («АМЕРИКАНКА») ----
+      if (this.settings.mode === 'pyramid') {
+        if (log.firstHitBallId === null) {
+          window.Pool3D.sound.playFoul();
+          if (scratched) this.respotBall(0, this.physics.HEAD_STRING_X);
+          this.advanceTurnToNextTeam(true, 'ФОЛ: Биток не коснулся шаров!', true);
+          return;
+        }
+
+        const totalScored = pocketedObjs.length + (scratched ? 1 : 0);
+        if (totalScored > 0) {
+          team.score += totalScored;
+          shooter.potted += totalScored;
+        }
+        if (scratched) {
+          this.respotBall(0, this.physics.HEAD_STRING_X);
+        }
+
+        const winTarget = this.teams.length === 2 ? 8 : 99;
+        const remObjs = this.balls.filter((b) => b.id !== 0 && b.active);
+
+        if ((this.settings.opponent !== 'solo' && team.score >= winTarget) || remObjs.length <= (this.tieBreakActive ? 0 : 1)) {
+          if (this.settings.opponent === 'solo') {
+            this.endMatch(0, `Пирамида собрана за ${this.shotsTaken} уд.!`);
+            return;
+          }
+          let best = -1;
+          this.teams.forEach((t) => { if (t.score > best) best = t.score; });
+          const leaders = this.teams.filter((t) => t.score === best);
+          if (team.score >= winTarget || leaders.length === 1) {
+            const wTeam = team.score >= winTarget ? team : leaders[0];
+            this.endMatch(wTeam.id, `${wTeam.name} выиграла партию в Русскую пирамиду (${wTeam.score} шар.)!`);
+            return;
+          }
+          this.tieBreakActive = true;
+          if (remObjs.length === 0) this.respotBall(8, this.physics.FOOT_SPOT_X);
+          this.advanceTurnOnKeep('⚖ Контрольный шар за победу!', scratched, scratched);
+          return;
+        }
+
+        if (totalScored > 0 || this.settings.opponent === 'solo') {
+          const note = scratched ? `СВОЯК! +${totalScored}` : (totalScored > 0 ? `+${totalScored} шар.` : '');
+          this.advanceTurnOnKeep(note, scratched, scratched);
+        } else {
+          this.advanceTurnToNextTeam(false);
+        }
+        return;
+      }
 
       if (this.settings.mode === 'free') {
         if (scratched) {
@@ -1875,8 +2100,9 @@
       } else {
         if (this.ballInHand) {
           this.phase = 'ball_in_hand';
+          const kitchenReq = this.isBreakShot || this.kitchenOnlyPlacement;
           this.cuePlacementValid = this.physics.isCuePlacementValid(
-            this.balls, this.balls[0].x, this.balls[0].y, this.isBreakShot
+            this.balls, this.balls[0].x, this.balls[0].y, kitchenReq
           );
           this.showBanner(
             bannerMsg || `Биток в руке — ${member.name} (${team.shortName}), выберите место ЛКМ`,
@@ -1892,6 +2118,7 @@
     }
 
     endMatch(winnerTeamIdx, reason) {
+      this.releasePointerLock();
       this.state = 'over';
       const winTeam = this.teams[winnerTeamIdx] || this.teams[0];
       const hasHumanWinner = winTeam.members.some((m) => !m.isBot);
@@ -1983,9 +2210,13 @@
       const activeTeam = this.getActiveTeam();
       const activeMember = this.getActiveMember();
 
-      let modeTitle = this.isOnlineMatch ? `ОНЛАЙН • ${this.onlineRoom ? this.onlineRoom.code : ''}` : 'ПУЛ «ВОСЬМЁРКА»';
+      const pingTxt = (this.isOnlineMatch && this.net.latencyMs) ? ` • ${this.net.latencyMs}мс` : '';
+      let modeTitle = this.isOnlineMatch
+        ? `ОНЛАЙН ${this.onlineRoom ? this.onlineRoom.code : ''}${pingTxt}`
+        : 'ПУЛ «ВОСЬМЁРКА»';
       if (!this.isOnlineMatch) {
         if (this.settings.mode === '9ball') modeTitle = 'ПУЛ «ДЕВЯТКА»';
+        else if (this.settings.mode === 'pyramid') modeTitle = 'РУССКАЯ ПИРАМИДА';
         else if (this.settings.mode === 'free') modeTitle = this.tieBreakActive ? 'ЗОЛОТОЙ ШАР!' : 'СВОБОДНЫЙ ПУЛ';
       }
 
@@ -2023,6 +2254,8 @@
         } else if (this.settings.mode === '9ball') {
           const legal = this.getLegalTargetIdsForCurrentPlayer();
           groupText = `Очки: ${t.score} • Цель №${legal[0] || 9}`;
+        } else if (this.settings.mode === 'pyramid') {
+          groupText = this.teams.length === 2 ? `Шары: ${t.score} / 8` : `Шары: ${t.score}`;
         } else {
           groupText = `Очки: ${t.score}`;
         }
@@ -2072,7 +2305,6 @@
 
       if (this.state === 'playing') {
         if (this.isOnlineMatch) {
-          // Smoothly interpolate remote shooter's 3D cue stick & spin!
           if (this.remoteAimTarget && !this.canControlActiveTurn() && this.phase !== 'rolling') {
             const tgt = this.remoteAimTarget;
             let diff = tgt.yaw - this.aimYaw;
@@ -2087,16 +2319,21 @@
             this.updateSpinIndicatorUI();
           }
 
+          // Deterministic fixed-step lockstep roll (exact match to server FIXED_DT = 1/60, 0 rubber-banding!)
           if (this.phase === 'rolling') {
-            // Smooth 60-144 FPS local physics prediction while server sends authoritative sync & outcome!
-            this.physics.step(this.balls, dt, {
-              onBallHit: (a, b, spd) => this.onBallHitEvent(a, b, spd),
-              onRailHit: (b, spd) => this.onRailHitEvent(b, spd),
-              onPocket: () => {}
-            });
+            this.onlinePhysAccum += dt;
+            while (this.onlinePhysAccum >= FIXED_DT) {
+              this.onlinePhysAccum -= FIXED_DT;
+              if (this.physics.areBallsMoving(this.balls)) {
+                this.physics.step(this.balls, FIXED_DT, {
+                  onBallHit: (a, b, spd) => this.onBallHitEvent(a, b, spd),
+                  onRailHit: (b, spd) => this.onRailHitEvent(b, spd),
+                  onPocket: (b, pk) => this.onPocketEvent(b, pk)
+                });
+              }
+            }
           }
         } else {
-          // Offline authoritative loop
           if (this.phase === 'bot_turn') {
             this.botAI.update(dt, this);
           } else if (this.phase === 'rolling') {

@@ -67,8 +67,56 @@
     m[6] = n20; m[7] = n21; m[8] = n22;
   }
 
+  const POCKET_PROFILES = {
+    american: {
+      key: 'american',
+      label: 'Американские (широкие)',
+      cornerMouth: 0.092,
+      sideMouth: 0.076,
+      cornerBevel: 0.044,
+      sideBevel: 0.018,
+      cornerOffset: 0.022,
+      sideOffset: 0.038,
+      cornerCaptureR: 0.071,
+      sideCaptureR: 0.069,
+      cornerVisualR: 0.075,
+      sideVisualR: 0.073,
+      jawRestitution: 0.56
+    },
+    tournament: {
+      key: 'tournament',
+      label: 'Турнирные (средние)',
+      cornerMouth: 0.075,
+      sideMouth: 0.060,
+      cornerBevel: 0.038,
+      sideBevel: 0.011,
+      cornerOffset: 0.020,
+      sideOffset: 0.036,
+      cornerCaptureR: 0.059,
+      sideCaptureR: 0.057,
+      cornerVisualR: 0.063,
+      sideVisualR: 0.061,
+      jawRestitution: 0.64
+    },
+    russian: {
+      key: 'russian',
+      label: 'Русский бильярд (узкие)',
+      cornerMouth: 0.056,
+      sideMouth: 0.044,
+      cornerBevel: 0.064,
+      sideBevel: 0.005,
+      cornerOffset: 0.018,
+      sideOffset: 0.034,
+      cornerCaptureR: 0.050,
+      sideCaptureR: 0.048,
+      cornerVisualR: 0.053,
+      sideVisualR: 0.051,
+      jawRestitution: 0.74
+    }
+  };
+
   class BilliardPhysics {
-    constructor() {
+    constructor(pocketProfileKey = 'american') {
       // 9-foot tournament pool table dimensions (meters)
       this.PLAY_L = 2.54;
       this.PLAY_W = 1.27;
@@ -76,8 +124,7 @@
       this.HALF_W = this.PLAY_W / 2; // 0.635
       this.BALL_R = 0.032;
 
-      this.CORNER_MOUTH = 0.088;
-      this.SIDE_MOUTH = 0.072;
+      this.pocketProfileKey = POCKET_PROFILES[pocketProfileKey] ? pocketProfileKey : 'american';
       this.RAIL_DEPTH = 0.068;
 
       this.HEAD_STRING_X = -this.HALF_L * 0.5; // -0.635
@@ -90,29 +137,46 @@
       this.SPIN_Z_DECEL = 11.5;     // vertical english decay (rad/s^2)
       this.RESTITUTION_BALL = 0.955;
       this.RESTITUTION_RAIL = 0.78;
+      this.jawRestitution = 0.58;
       this.STOP_EPS = 0.0045;
 
       this.pockets = [];
       this.cushionPolys = [];   // 6 3D cushion trapezoids (shared with 3D mesh generator!)
       this.segments = [];       // collision line segments (noses + pocket jaws)
+      this.setPocketProfile(this.pocketProfileKey);
+    }
+
+    setPocketProfile(profileKey) {
+      const prof = POCKET_PROFILES[profileKey] || POCKET_PROFILES.american;
+      this.pocketProfileKey = prof.key;
+      this.CORNER_MOUTH = prof.cornerMouth;
+      this.SIDE_MOUTH = prof.sideMouth;
+      this.jawRestitution = prof.jawRestitution;
+      this.activeProfile = prof;
       this.buildTableGeometry();
     }
 
     buildTableGeometry() {
       const HL = this.HALF_L;
       const HW = this.HALF_W;
-      const CM = this.CORNER_MOUTH;
-      const SM = this.SIDE_MOUTH;
+      const prof = this.activeProfile || POCKET_PROFILES.american;
+      const CM = prof.cornerMouth;
+      const SM = prof.sideMouth;
+      const CB = prof.cornerBevel;
+      const SB = prof.sideBevel;
+      const CO = prof.cornerOffset;
+      const SO = prof.sideOffset;
       const RD = this.RAIL_DEPTH;
+      const aimInset = prof.key === 'russian' ? 0.010 : 0.018;
 
       // 6 Pockets: 4 corners + 2 sides
       this.pockets = [
-        { id: 0, name: 'Верхняя левая',  x: -HL - 0.022, y:  HW + 0.022, captureR: 0.068, visualR: 0.072, isCorner: true,  aimX: -HL + 0.018, aimY:  HW - 0.018 },
-        { id: 1, name: 'Верхняя средняя', x:  0,          y:  HW + 0.038, captureR: 0.066, visualR: 0.070, isCorner: false, aimX:  0,          aimY:  HW - 0.010 },
-        { id: 2, name: 'Верхняя правая', x:  HL + 0.022, y:  HW + 0.022, captureR: 0.068, visualR: 0.072, isCorner: true,  aimX:  HL - 0.018, aimY:  HW - 0.018 },
-        { id: 3, name: 'Нижняя левая',   x: -HL - 0.022, y: -HW - 0.022, captureR: 0.068, visualR: 0.072, isCorner: true,  aimX: -HL + 0.018, aimY: -HW + 0.018 },
-        { id: 4, name: 'Нижняя средняя',  x:  0,          y: -HW - 0.038, captureR: 0.066, visualR: 0.070, isCorner: false, aimX:  0,          aimY: -HW + 0.010 },
-        { id: 5, name: 'Нижняя правая',  x:  HL + 0.022, y: -HW - 0.022, captureR: 0.068, visualR: 0.072, isCorner: true,  aimX:  HL - 0.018, aimY: -HW + 0.018 }
+        { id: 0, name: 'Верхняя левая',  x: -HL - CO, y:  HW + CO, captureR: prof.cornerCaptureR, visualR: prof.cornerVisualR, isCorner: true,  aimX: -HL + aimInset, aimY:  HW - aimInset },
+        { id: 1, name: 'Верхняя средняя', x:  0,       y:  HW + SO, captureR: prof.sideCaptureR,   visualR: prof.sideVisualR,   isCorner: false, aimX:  0,             aimY:  HW - 0.008 },
+        { id: 2, name: 'Верхняя правая', x:  HL + CO, y:  HW + CO, captureR: prof.cornerCaptureR, visualR: prof.cornerVisualR, isCorner: true,  aimX:  HL - aimInset, aimY:  HW - aimInset },
+        { id: 3, name: 'Нижняя левая',   x: -HL - CO, y: -HW - CO, captureR: prof.cornerCaptureR, visualR: prof.cornerVisualR, isCorner: true,  aimX: -HL + aimInset, aimY: -HW + aimInset },
+        { id: 4, name: 'Нижняя средняя',  x:  0,       y: -HW - SO, captureR: prof.sideCaptureR,   visualR: prof.sideVisualR,   isCorner: false, aimX:  0,             aimY: -HW + 0.008 },
+        { id: 5, name: 'Нижняя правая',  x:  HL + CO, y: -HW - CO, captureR: prof.cornerCaptureR, visualR: prof.cornerVisualR, isCorner: true,  aimX:  HL - aimInset, aimY: -HW + aimInset }
       ];
 
       // 6 Cushion Trapezoids (oriented counter-clockwise, noseA -> noseB facing playing bed)
@@ -121,43 +185,43 @@
         {
           noseA:  { x: -SM,           y:  HW },
           noseB:  { x: -HL + CM,      y:  HW },
-          outerB: { x: -HL + CM - 0.044, y:  HW + RD },
-          outerA: { x: -SM + 0.018,   y:  HW + RD }
+          outerB: { x: -HL + CM - CB, y:  HW + RD },
+          outerA: { x: -SM + SB,      y:  HW + RD }
         },
         // 2. Top-Right rail (y = +HW)
         {
           noseA:  { x:  HL - CM,      y:  HW },
           noseB:  { x:  SM,           y:  HW },
-          outerB: { x:  SM - 0.018,   y:  HW + RD },
-          outerA: { x:  HL - CM + 0.044, y:  HW + RD }
+          outerB: { x:  SM - SB,      y:  HW + RD },
+          outerA: { x:  HL - CM + CB, y:  HW + RD }
         },
         // 3. Bottom-Left rail (y = -HW)
         {
           noseA:  { x: -HL + CM,      y: -HW },
           noseB:  { x: -SM,           y: -HW },
-          outerB: { x: -SM + 0.018,   y: -HW - RD },
-          outerA: { x: -HL + CM - 0.044, y: -HW - RD }
+          outerB: { x: -SM + SB,      y: -HW - RD },
+          outerA: { x: -HL + CM - CB, y: -HW - RD }
         },
         // 4. Bottom-Right rail (y = -HW)
         {
           noseA:  { x:  SM,           y: -HW },
           noseB:  { x:  HL - CM,      y: -HW },
-          outerB: { x:  HL - CM + 0.044, y: -HW - RD },
-          outerA: { x:  SM - 0.018,   y: -HW - RD }
+          outerB: { x:  HL - CM + CB, y: -HW - RD },
+          outerA: { x:  SM - SB,      y: -HW - RD }
         },
         // 5. Left Head rail (x = -HL)
         {
           noseA:  { x: -HL,           y:  HW - CM },
           noseB:  { x: -HL,           y: -HW + CM },
-          outerB: { x: -HL - RD,      y: -HW + CM - 0.044 },
-          outerA: { x: -HL - RD,      y:  HW - CM + 0.044 }
+          outerB: { x: -HL - RD,      y: -HW + CM - CB },
+          outerA: { x: -HL - RD,      y:  HW - CM + CB }
         },
         // 6. Right Foot rail (x = +HL)
         {
           noseA:  { x:  HL,           y: -HW + CM },
           noseB:  { x:  HL,           y:  HW - CM },
-          outerB: { x:  HL + RD,      y:  HW - CM + 0.044 },
-          outerA: { x:  HL + RD,      y: -HW + CM - 0.044 }
+          outerB: { x:  HL + RD,      y:  HW - CM + CB },
+          outerA: { x:  HL + RD,      y: -HW + CM - CB }
         }
       ];
 
@@ -564,7 +628,7 @@
               const vn = b.vx * nx + b.vy * ny;
               if (vn < 0) {
                 const impactSpd = -vn;
-                const e = seg.isJaw ? 0.62 : this.RESTITUTION_RAIL;
+                const e = seg.isJaw ? this.jawRestitution : this.RESTITUTION_RAIL;
 
                 // Tangent vector tau = (-ny, nx): Right English (wz > 0) throws along +tau!
                 const tx = -ny;
@@ -645,9 +709,10 @@
   }
 
   Pool3D.BALL_COLORS = BALL_COLORS;
+  Pool3D.POCKET_PROFILES = POCKET_PROFILES;
   Pool3D.BilliardPhysics = BilliardPhysics;
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { BALL_COLORS, BilliardPhysics };
+    module.exports = { BALL_COLORS, POCKET_PROFILES, BilliardPhysics };
   }
 })(typeof window !== 'undefined' ? window : globalThis);

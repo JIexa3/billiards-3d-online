@@ -2,6 +2,7 @@ services:
   - type: web
     name: billiards-3d-online
     runtime: node
+    region: frankfurt
     plan: free
     buildCommand: npm install
     startCommand: npm start

@@ -14,6 +14,7 @@
       this.handlers = {};
       this.pingTimer = null;
       this.lastAimSentAt = 0;
+      this.latencyMs = null;
     }
 
     loadOrCreateToken() {
@@ -138,9 +139,10 @@
         this.emitLocal('status', { state: 'connected', url });
 
         if (this.pingTimer) clearInterval(this.pingTimer);
+        this.send({ type: 'ping_app', t: Date.now() });
         this.pingTimer = setInterval(() => {
           this.send({ type: 'ping_app', t: Date.now() });
-        }, 20000);
+        }, 12000);
 
         if (onOpenCallback) onOpenCallback();
       };
@@ -150,6 +152,11 @@
         try {
           msg = JSON.parse(ev.data);
         } catch (_) {
+          return;
+        }
+        if (msg.type === 'pong_app' && typeof msg.t === 'number') {
+          this.latencyMs = Math.max(1, Date.now() - msg.t);
+          this.emitLocal('ping_update', this.latencyMs);
           return;
         }
         if (msg.type === 'room_joined' && msg.token) {
@@ -202,7 +209,7 @@
 
     sendAimThrottled(data) {
       const now = performance.now();
-      if (now - this.lastAimSentAt < 45) return;
+      if (now - this.lastAimSentAt < 65) return;
       this.lastAimSentAt = now;
       this.send({
         type: 'aim_sync',
