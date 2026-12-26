@@ -1209,7 +1209,7 @@ const server = http.createServer((req, res) => {
     const mime = MIME_TYPES[ext] || 'application/octet-stream';
     res.writeHead(200, {
       'Content-Type': mime,
-      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=60'
+      'Cache-Control': 'no-cache, must-revalidate'
     });
     fs.createReadStream(safePath).pipe(res);
   });
