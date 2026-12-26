@@ -29,6 +29,13 @@
       this.botAI = new window.Pool3D.PoolBotAI(window.Pool3D.AI_BOTS[1]);
       this.net = new window.Pool3D.OnlineNetworkClient();
 
+      // Detect coarse touch screen (smartphones / tablets)
+      this.isTouchDevice = !!(
+        ('ontouchstart' in window) &&
+        window.matchMedia &&
+        window.matchMedia('(pointer: coarse)').matches
+      );
+
       this.settings = {
         mode: '8ball',            // '8ball' | '9ball' | 'free' | 'pyramid'
         pocketSize: 'american',   // 'american' | 'tournament' | 'russian'
@@ -37,10 +44,22 @@
         botIndex: 1,
         aimGuide: 'standard',
         feltTheme: 'green',
-        lockCursor: true          // Pointer Lock: keep mouse cursor strictly inside game screen!
+        lockCursor: !this.isTouchDevice
       };
 
+      // Multi-monitor Pointer Lock state
       this.isPointerLocked = false;
+      this.pointerLockWarmup = 0;
+
+      // Mobile touch & drawer UI state
+      this.fineAimActive = false;
+      this.mobileSpinOpen = false;
+      this.mobileChatOpen = false;
+      this.unreadChatCount = 0;
+      this.activeTouches = new Map(); // pointerId -> { x, y }
+      this.lastPinchDist = 0;
+
+      // Online match state
       this.isOnlineMatch = false;
       this.onlineRoom = null;
       this.remoteAimTarget = null;
@@ -75,12 +94,14 @@
       this.mouse = {
         x: window.innerWidth * 0.5,
         y: window.innerHeight * 0.5,
-        vx: window.innerWidth * 0.5, // Clamped virtual cursor X (stays strictly inside window!)
-        vy: window.innerHeight * 0.5, // Clamped virtual cursor Y
+        vx: window.innerWidth * 0.5,
+        vy: window.innerHeight * 0.5,
         pullingCue: false,
         pullAccumX: 0,
         pullAccumY: 0,
         rightDragging: false,
+        middleSpinDragging: false,
+        spaceSpinHeld: false,
         orbitDragging: false,
         lastX: window.innerWidth * 0.5,
         lastY: window.innerHeight * 0.5,
@@ -104,20 +125,42 @@
       this.renderBotCards();
       this.renderTeamLobbyUI();
       this.checkInviteUrlParam();
+      this.syncMobileBodyClass();
       this.updateHUD();
 
       requestAnimationFrame((t) => this.loop(t));
     }
 
-    // ===================== POINTER LOCK (KEEP CURSOR INSIDE SCREEN) =====================
-    tryEngagePointerLock() {
-      if (!this.settings.lockCursor || this.state !== 'playing') return;
+    syncMobileBodyClass() {
+      document.body.classList.toggle('is-touch-device', this.isTouchDevice);
+    }
+
+    // ===================== MULTI-MONITOR BULLETPROOF POINTER LOCK =====================
+    // Uses Win32/OS hardware cursor confinement (`requestPointerLock`) synchronously inside user gestures
+    // so the cursor NEVER crosses onto a 2nd or 3rd monitor in either windowed or fullscreen mode!
+    tryEngagePointerLock(forceEvenBeforePlaying = false) {
+      if (this.isTouchDevice || !this.settings.lockCursor) return;
+      if (!forceEvenBeforePlaying && this.state !== 'playing') return;
       if (document.pointerLockElement === this.hudCanvas) return;
-      if (this.hudCanvas.requestPointerLock) {
+      if (!this.hudCanvas.requestPointerLock) return;
+
+      try {
+        if (this.hudCanvas.focus) this.hudCanvas.focus({ preventScroll: true });
+        // Try raw unadjusted mouse movement first, falling back automatically to standard Pointer Lock
+        const req = this.hudCanvas.requestPointerLock({ unadjustedMovement: true });
+        if (req && typeof req.catch === 'function') {
+          req.catch(() => {
+            try {
+              const fb = this.hudCanvas.requestPointerLock();
+              if (fb && typeof fb.catch === 'function') fb.catch(() => {});
+            } catch (_) {}
+          });
+        }
+      } catch (_) {
         try {
-          const res = this.hudCanvas.requestPointerLock();
-          if (res && typeof res.catch === 'function') res.catch(() => {});
-        } catch (_) {}
+          const fb = this.hudCanvas.requestPointerLock();
+          if (fb && typeof fb.catch === 'function') fb.catch(() => {});
+        } catch (__) {}
       }
     }
 
@@ -128,18 +171,67 @@
     }
 
     syncPointerLockUI() {
-      this.isPointerLocked = document.pointerLockElement === this.hudCanvas;
+      const nowLocked = document.pointerLockElement === this.hudCanvas;
+      if (nowLocked && !this.isPointerLocked) {
+        // Ignore Chromium's initial 2 center-warp frames so aim never jumps when locking!
+        this.pointerLockWarmup = 2;
+      }
+      this.isPointerLocked = nowLocked;
+
       const hudLockBtn = document.getElementById('cursorLockHudBtn');
       if (hudLockBtn) {
-        hudLockBtn.classList.toggle('active-cam', this.settings.lockCursor);
+        hudLockBtn.classList.toggle('active-cam', this.settings.lockCursor && this.isPointerLocked);
         hudLockBtn.textContent = this.settings.lockCursor
-          ? (this.isPointerLocked ? '🔒 В окне (L)' : '🔒 Курсор (L)')
+          ? (this.isPointerLocked ? '🔒 На экране (L)' : '🔒 Захват (L)')
           : '🔓 Своб. (L)';
       }
+
       const menuLockBtn = document.getElementById('menuLockCursorBtn');
       if (menuLockBtn) {
         menuLockBtn.classList.toggle('active', this.settings.lockCursor);
-        menuLockBtn.textContent = this.settings.lockCursor ? '🔒 ВКЛ (не уходит за экран)' : '🔓 ВЫКЛ';
+        menuLockBtn.textContent = this.settings.lockCursor ? '🔒 ВКЛ (защита для 2+ мониторов)' : '🔓 ВЫКЛ';
+      }
+
+      this.updateLockPromptBanner();
+    }
+
+    updateLockPromptBanner() {
+      const promptEl = document.getElementById('pointerLockPrompt');
+      if (!promptEl) return;
+      const shouldShow =
+        this.state === 'playing' &&
+        !this.isTouchDevice &&
+        this.settings.lockCursor &&
+        !this.isPointerLocked;
+      promptEl.classList.toggle('hidden', !shouldShow);
+    }
+
+    updateBallInHandConfirmBtn() {
+      const btn = document.getElementById('confirmCuePlaceBtn');
+      if (!btn) return;
+      const show =
+        this.state === 'playing' &&
+        this.phase === 'ball_in_hand' &&
+        this.canControlActiveTurn();
+      btn.classList.toggle('hidden', !show);
+      if (show) {
+        btn.disabled = !this.cuePlacementValid;
+        btn.textContent = this.cuePlacementValid
+          ? '✅ Поставить биток сюда'
+          : '⚠ Нельзя ставить на шар / за линию';
+      }
+    }
+
+    toggleFullscreen() {
+      const docEl = document.documentElement;
+      if (!document.fullscreenElement) {
+        if (docEl.requestFullscreen) {
+          docEl.requestFullscreen().then(() => {
+            if (this.state === 'playing') this.tryEngagePointerLock();
+          }).catch(() => {});
+        }
+      } else if (document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
       }
     }
 
@@ -267,7 +359,7 @@
 
         document.getElementById('onlineEntryPanel').classList.add('hidden');
         document.getElementById('onlineRoomLobby').classList.remove('hidden');
-        document.getElementById('chatWidget').classList.remove('hidden');
+        this.setChatVisibility(true);
 
         if (this.net.isHostedHttp()) {
           try { window.history.replaceState({}, '', `?room=${msg.room.code}`); } catch (_) {}
@@ -291,6 +383,7 @@
           document.getElementById('pauseModal').classList.add('hidden');
           document.getElementById('gameHUD').classList.add('hidden');
           document.getElementById('menuOverlay').classList.remove('hidden');
+          this.updateLockPromptBanner();
         }
         this.renderOnlineWaitingRoom();
       });
@@ -326,10 +419,10 @@
         this.kitchenOnlyPlacement = false;
         this.phase = 'aiming';
         window.Pool3D.sound.playRailBounce(0.9);
+        this.updateBallInHandConfirmBtn();
         this.updateHUD();
       });
 
-      // Deterministic Lockstep Shot Start: 0 mid-roll network packets, 100% smooth local 60Hz roll!
       this.net.on('shot_started', (msg) => {
         if (!this.isOnlineMatch) return;
         if (msg.pocketSize) {
@@ -352,6 +445,7 @@
         this.updatePowerUI();
         this.updateSpinIndicatorUI();
         this.phase = 'rolling';
+        this.updateBallInHandConfirmBtn();
         this.updateHUD();
       });
 
@@ -372,9 +466,33 @@
       });
     }
 
+    setChatVisibility(enabled) {
+      const chatWidget = document.getElementById('chatWidget');
+      const mobileChatBtn = document.getElementById('mobileChatToggleBtn');
+      if (mobileChatBtn) {
+        mobileChatBtn.classList.toggle('hidden', !enabled);
+      }
+      if (!enabled) {
+        chatWidget.classList.add('hidden');
+        this.mobileChatOpen = false;
+        return;
+      }
+      // On narrow mobile screens during gameplay, keep chat collapsed into drawer until tapped
+      if (this.isMobileViewport() && this.state === 'playing' && !this.mobileChatOpen) {
+        chatWidget.classList.add('hidden');
+      } else {
+        chatWidget.classList.remove('hidden');
+      }
+    }
+
+    isMobileViewport() {
+      return window.innerWidth <= 860 || window.innerHeight <= 500 || this.isTouchDevice;
+    }
+
     enterOnlineMatchFromServer(gameSnap) {
       this.isOnlineMatch = true;
       this.settings.opponent = 'online';
+      this.state = gameSnap.status === 'over' ? 'over' : 'playing';
       this.applyAuthoritativeGameState(gameSnap);
 
       if (!this.renderer.cam.topView) {
@@ -387,9 +505,11 @@
       document.getElementById('gameOverModal').classList.add('hidden');
       document.getElementById('pauseModal').classList.add('hidden');
       document.getElementById('gameHUD').classList.remove('hidden');
-      document.getElementById('chatWidget').classList.remove('hidden');
 
-      this.state = gameSnap.status === 'over' ? 'over' : 'playing';
+      this.mobileChatOpen = false;
+      this.setChatVisibility(true);
+      this.syncPointerLockUI();
+
       if (gameSnap.status === 'over' && gameSnap.lastMatchSummary) {
         this.endMatch(gameSnap.lastMatchSummary.winnerTeamIdx, gameSnap.lastMatchSummary.reason);
       }
@@ -410,7 +530,6 @@
       this.settings.feltTheme = g.settings.feltTheme;
       this.renderer.setFeltTheme(this.settings.feltTheme);
 
-      // Rebuild ball list cleanly if rack ball count differs (e.g. 9-Ball vs 8-Ball/Pyramid)
       if (Array.isArray(g.balls) && g.balls.length !== this.balls.length) {
         this.balls = this.physics.createRack(g.settings.mode === '9ball' ? '9ball' : '8ball');
       }
@@ -430,8 +549,15 @@
       this.turnTimeLeft = g.turnTimeLeft || 0;
 
       this.applyServerBallsSnapshot(g.balls, true);
+      if (this.phase === 'ball_in_hand') {
+        const kitchenReq = this.isBreakShot || this.kitchenOnlyPlacement;
+        this.cuePlacementValid = this.physics.isCuePlacementValid(
+          this.balls, this.balls[0].x, this.balls[0].y, kitchenReq
+        );
+      }
       this.updatePowerUI();
       this.updateSpinIndicatorUI();
+      this.updateBallInHandConfirmBtn();
 
       const activeTeam = this.getActiveTeam();
       if (this.canControlActiveTurn()) {
@@ -563,7 +689,7 @@
       this.isOnlineMatch = false;
       document.getElementById('onlineRoomLobby').classList.add('hidden');
       document.getElementById('onlineEntryPanel').classList.remove('hidden');
-      document.getElementById('chatWidget').classList.add('hidden');
+      this.setChatVisibility(false);
       if (this.net.isHostedHttp()) {
         try { window.history.replaceState({}, '', window.location.pathname); } catch (_) {}
       }
@@ -686,6 +812,19 @@
       log.appendChild(div);
       while (log.children.length > 35) log.removeChild(log.firstChild);
       log.scrollTop = log.scrollHeight;
+
+      const chatWidget = document.getElementById('chatWidget');
+      if (chatWidget && chatWidget.classList.contains('hidden') && !msg.system) {
+        this.unreadChatCount++;
+        this.updateChatUnreadBadge();
+      }
+    }
+
+    updateChatUnreadBadge() {
+      const btn = document.getElementById('mobileChatToggleBtn');
+      if (!btn) return;
+      btn.textContent = this.unreadChatCount > 0 ? `💬 ${this.unreadChatCount}` : '💬';
+      btn.classList.toggle('has-unread', this.unreadChatCount > 0);
     }
 
     // ===================== OFFLINE TEAM PRESETS & ROSTER =====================
@@ -862,7 +1001,32 @@
       return this.getLegalTargetIdsForTeam(this.currentTeamIdx);
     }
 
-    // ===================== MOUSE, POINTER LOCK & KEYBOARD CONTROLS =====================
+    confirmBallInHandPlacement() {
+      if (this.state !== 'playing' || this.phase !== 'ball_in_hand' || !this.canControlActiveTurn()) return;
+      const kitchenReq = this.isBreakShot || this.kitchenOnlyPlacement;
+      this.cuePlacementValid = this.physics.isCuePlacementValid(
+        this.balls, this.balls[0].x, this.balls[0].y, kitchenReq
+      );
+      if (!this.cuePlacementValid) {
+        this.showBanner('Здесь нельзя ставить биток!', '#ef4444');
+        this.updateBallInHandConfirmBtn();
+        return;
+      }
+
+      if (this.isOnlineMatch) {
+        this.net.send({ type: 'place_cue', x: this.balls[0].x, y: this.balls[0].y });
+      } else {
+        this.ballInHand = false;
+        this.kitchenOnlyPlacement = false;
+        this.phase = 'aiming';
+        this.autoAlignCueToBestTarget();
+        window.Pool3D.sound.playRailBounce(0.9);
+        this.updateBallInHandConfirmBtn();
+        this.updateHUD();
+      }
+    }
+
+    // ===================== DESKTOP MOUSE (POINTER LOCK) + MOBILE TOUCH INPUT =====================
     bindInput() {
       window.addEventListener('resize', () => {
         this.renderer.resize();
@@ -876,12 +1040,62 @@
 
       this.hudCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+      // Retry Pointer Lock on click/mouseup as well (survives Chromium's 1.25s Esc cooldown!)
+      this.hudCanvas.addEventListener('click', (e) => {
+        if (this.state === 'playing' && !this.isTouchDevice && this.settings.lockCursor) {
+          this.tryEngagePointerLock();
+        }
+      });
+
+      const lockPrompt = document.getElementById('pointerLockPrompt');
+      if (lockPrompt) {
+        lockPrompt.addEventListener('click', () => {
+          this.tryEngagePointerLock();
+        });
+      }
+
+      // Unified Pointer Down (separates Touch gestures on smartphones from Mouse on desktop!)
       this.hudCanvas.addEventListener('pointerdown', (e) => {
         window.Pool3D.sound.init();
         if (this.state !== 'playing') return;
 
-        // Engage Pointer Lock so cursor never leaves window boundaries!
-        if (this.settings.lockCursor && document.pointerLockElement !== this.hudCanvas) {
+        // ---- A. SMARTPHONE / TABLET TOUCH GESTURES ----
+        if (e.pointerType === 'touch') {
+          if (!this.isTouchDevice) {
+            this.isTouchDevice = true;
+            this.settings.lockCursor = false;
+            this.syncMobileBodyClass();
+            this.updateLockPromptBanner();
+          }
+
+          this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          try { this.hudCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+
+          if (this.activeTouches.size === 2) {
+            const pts = [...this.activeTouches.values()];
+            this.lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+            return;
+          }
+
+          // Single finger on mobile Ball-in-Hand: move cue ball smoothly under finger
+          if (this.phase === 'ball_in_hand' && this.canControlActiveTurn()) {
+            this.updateBallInHandFromMouse(e.clientX, e.clientY);
+            this.updateBallInHandConfirmBtn();
+            this.syncMyOnlineAim();
+          } else if (this.phase === 'aiming' && this.canControlActiveTurn() && this.renderer.cam.topView) {
+            const wp = this.renderer.screenToWorldPlane(e.clientX, e.clientY, this.physics.BALL_R);
+            const cueBall = this.balls[0];
+            if (Math.hypot(wp.x - cueBall.x, wp.y - cueBall.y) > 0.04) {
+              this.aimYaw = Math.atan2(wp.y - cueBall.y, wp.x - cueBall.x);
+              this.syncMyOnlineAim();
+            }
+          }
+          return;
+        }
+
+        // ---- B. DESKTOP MOUSE ----
+        const wasLocked = document.pointerLockElement === this.hudCanvas;
+        if (this.settings.lockCursor && !wasLocked) {
           this.mouse.vx = e.clientX;
           this.mouse.vy = e.clientY;
           this.tryEngagePointerLock();
@@ -889,6 +1103,13 @@
 
         this.mouse.lastX = e.clientX;
         this.mouse.lastY = e.clientY;
+
+        // Middle mouse button: adjust Cue Spin directly with mouse without going near screen edges!
+        if (e.button === 1) {
+          e.preventDefault();
+          this.mouse.middleSpinDragging = true;
+          return;
+        }
 
         if (e.button === 2) {
           this.mouse.rightDragging = true;
@@ -909,23 +1130,10 @@
         }
 
         if (this.phase === 'ball_in_hand') {
-          const px = this.isPointerLocked ? this.mouse.vx : e.clientX;
-          const py = this.isPointerLocked ? this.mouse.vy : e.clientY;
+          const px = wasLocked ? this.mouse.vx : e.clientX;
+          const py = wasLocked ? this.mouse.vy : e.clientY;
           this.updateBallInHandFromMouse(px, py);
-          if (this.cuePlacementValid) {
-            if (this.isOnlineMatch) {
-              this.net.send({ type: 'place_cue', x: this.balls[0].x, y: this.balls[0].y });
-            } else {
-              this.ballInHand = false;
-              this.kitchenOnlyPlacement = false;
-              this.phase = 'aiming';
-              this.autoAlignCueToBestTarget();
-              window.Pool3D.sound.playRailBounce(0.9);
-              this.updateHUD();
-            }
-          } else {
-            this.showBanner('Здесь нельзя ставить биток!', '#ef4444');
-          }
+          this.confirmBallInHandPlacement();
           return;
         }
 
@@ -938,17 +1146,99 @@
         }
       });
 
-      window.addEventListener('pointermove', (e) => {
+      // Touch move handler (1-finger 3D aim + pitch, 2-finger pinch zoom!)
+      this.hudCanvas.addEventListener('pointermove', (e) => {
+        if (e.pointerType !== 'touch') return;
+        if (this.state !== 'playing' || !this.activeTouches.has(e.pointerId)) return;
+
+        const prev = this.activeTouches.get(e.pointerId);
+        const dx = e.clientX - prev.x;
+        const dy = e.clientY - prev.y;
+        this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        // 2-Finger Pinch-to-Zoom!
+        if (this.activeTouches.size >= 2) {
+          const pts = [...this.activeTouches.values()];
+          const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+          if (this.lastPinchDist > 10 && !this.renderer.cam.topView) {
+            const delta = this.lastPinchDist - dist;
+            this.renderer.cam.dist = Math.max(0.95, Math.min(3.55, this.renderer.cam.dist + delta * 0.0065));
+          }
+          this.lastPinchDist = dist;
+          return;
+        }
+
+        // 1-Finger Touch while watching opponent / balls rolling -> orbit 3D camera freely
+        if (this.phase === 'rolling' || !this.canControlActiveTurn()) {
+          if (!this.renderer.cam.topView) {
+            this.renderer.cam.yaw -= dx * 0.0065;
+            this.renderer.cam.pitch = Math.max(0.16, Math.min(1.42, this.renderer.cam.pitch + dy * 0.0055));
+          }
+          return;
+        }
+
+        // 1-Finger Touch in Ball-in-Hand -> drag cue ball on felt, then tap "✅ Поставить биток"
+        if (this.phase === 'ball_in_hand') {
+          this.updateBallInHandFromMouse(e.clientX, e.clientY);
+          this.updateBallInHandConfirmBtn();
+          this.syncMyOnlineAim();
+          return;
+        }
+
+        // 1-Finger Touch in Aiming -> smooth cue aim + camera pitch!
+        if (this.phase === 'aiming') {
+          if (this.renderer.cam.topView) {
+            const wp = this.renderer.screenToWorldPlane(e.clientX, e.clientY, this.physics.BALL_R);
+            const cueBall = this.balls[0];
+            if (Math.hypot(wp.x - cueBall.x, wp.y - cueBall.y) > 0.03) {
+              this.aimYaw = Math.atan2(wp.y - cueBall.y, wp.x - cueBall.x);
+            }
+          } else {
+            const sens = this.fineAimActive ? 0.0011 : 0.0052;
+            this.aimYaw -= dx * sens;
+            // Vertical drag smoothly adjusts 3D camera elevation!
+            if (Math.abs(dy) > Math.abs(dx) * 1.15) {
+              this.renderer.cam.pitch = Math.max(0.16, Math.min(1.42, this.renderer.cam.pitch + dy * 0.0045));
+            }
+          }
+          this.syncMyOnlineAim();
+        }
+      });
+
+      const endTouch = (e) => {
+        if (e.pointerType !== 'touch') return;
+        this.activeTouches.delete(e.pointerId);
+        if (this.activeTouches.size < 2) this.lastPinchDist = 0;
+      };
+      this.hudCanvas.addEventListener('pointerup', endTouch);
+      this.hudCanvas.addEventListener('pointercancel', endTouch);
+
+      // Canonical Desktop MouseMove (handles BOTH active Pointer Lock `movementX/Y` AND unlocked fallback!)
+      const handleDesktopMouseMove = (e) => {
+        if (e.pointerType === 'touch') return;
+
         const locked = document.pointerLockElement === this.hudCanvas;
-        const dx = locked ? (e.movementX || 0) : (e.clientX - this.mouse.lastX);
-        const dy = locked ? (e.movementY || 0) : (e.clientY - this.mouse.lastY);
+        let dx, dy;
+
+        if (locked) {
+          if (this.pointerLockWarmup > 0) {
+            this.pointerLockWarmup--;
+            return;
+          }
+          dx = e.movementX || 0;
+          dy = e.movementY || 0;
+          // Reject single-frame OS center-warp spikes (> 480px jump in 1 tick)
+          if (Math.abs(dx) > 480 || Math.abs(dy) > 480) return;
+        } else {
+          dx = e.clientX - this.mouse.lastX;
+          dy = e.clientY - this.mouse.lastY;
+        }
 
         this.mouse.lastX = e.clientX;
         this.mouse.lastY = e.clientY;
         this.mouse.x = e.clientX;
         this.mouse.y = e.clientY;
 
-        // Keep virtual cursor strictly clamped within [12..width-12, 12..height-12]!
         if (locked) {
           this.mouse.vx = Math.max(12, Math.min(this.renderer.width - 12, this.mouse.vx + dx));
           this.mouse.vy = Math.max(12, Math.min(this.renderer.height - 12, this.mouse.vy + dy));
@@ -958,6 +1248,20 @@
         }
 
         if (this.state !== 'playing') return;
+
+        // Middle mouse drag OR holding Space + mouse move = adjust Cue Ball Spin without unlocking cursor!
+        if ((this.mouse.middleSpinDragging || this.mouse.spaceSpinHeld) && this.canControlActiveTurn()) {
+          this.spin.x += dx * 0.009;
+          this.spin.y -= dy * 0.009;
+          const mag = Math.hypot(this.spin.x, this.spin.y);
+          if (mag > 1) {
+            this.spin.x /= mag;
+            this.spin.y /= mag;
+          }
+          this.updateSpinIndicatorUI();
+          this.syncMyOnlineAim();
+          return;
+        }
 
         if (this.mouse.rightDragging) {
           if (!this.renderer.cam.topView) {
@@ -984,6 +1288,7 @@
 
         if (this.phase === 'ball_in_hand') {
           this.updateBallInHandFromMouse(this.mouse.vx, this.mouse.vy);
+          this.updateBallInHandConfirmBtn();
           this.syncMyOnlineAim();
           return;
         }
@@ -1029,14 +1334,20 @@
               this.aimYaw = Math.atan2(wp.y - cueBall.y, wp.x - cueBall.x);
             }
           } else {
-            const sens = (e.shiftKey || this.mouse.shiftFine) ? 0.00075 : 0.0036;
+            const fine = e.shiftKey || this.mouse.shiftFine || this.fineAimActive;
+            const sens = fine ? 0.00075 : 0.0036;
             this.aimYaw -= dx * sens;
           }
           this.syncMyOnlineAim();
         }
-      });
+      };
+
+      // Use `mousemove` for reliable desktop Pointer Lock delta delivery across all browsers
+      window.addEventListener('mousemove', handleDesktopMouseMove);
 
       window.addEventListener('pointerup', (e) => {
+        if (e.pointerType === 'touch') return;
+        if (e.button === 1) this.mouse.middleSpinDragging = false;
         if (e.button === 2) this.mouse.rightDragging = false;
         if (e.button === 0) {
           this.mouse.orbitDragging = false;
@@ -1057,21 +1368,27 @@
         if (this.state !== 'playing') return;
         e.preventDefault();
         if (!this.renderer.cam.topView) {
-          this.renderer.cam.dist = Math.max(0.95, Math.min(3.35, this.renderer.cam.dist + e.deltaY * 0.0014));
+          this.renderer.cam.dist = Math.max(0.95, Math.min(3.45, this.renderer.cam.dist + e.deltaY * 0.0014));
         }
       }, { passive: false });
 
       window.addEventListener('keydown', (e) => {
         if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
         if (e.key === 'Shift') this.mouse.shiftFine = true;
+        if (e.code === 'Space') {
+          this.mouse.spaceSpinHeld = true;
+          if (this.state === 'playing') e.preventDefault();
+        }
 
-        // Toggle cursor confinement inside screen (hotkey L)
         if (e.code === 'KeyL') {
           this.toggleCursorLockSetting();
           return;
         }
+        if (e.code === 'KeyF') {
+          if (this.state === 'playing') this.toggleFullscreen();
+          return;
+        }
 
-        // Adjust Cue Ball Spin (WASD / Arrow Keys + R reset) without even unlocking the mouse!
         if (this.state === 'playing' && this.canControlActiveTurn()) {
           let spinChanged = false;
           const step = 0.16;
@@ -1116,6 +1433,7 @@
 
       window.addEventListener('keyup', (e) => {
         if (e.key === 'Shift') this.mouse.shiftFine = false;
+        if (e.code === 'Space') this.mouse.spaceSpinHeld = false;
       });
     }
 
@@ -1129,7 +1447,7 @@
       this.syncPointerLockUI();
       this.showBanner(
         this.settings.lockCursor
-          ? '🔒 Удержание курсора в окне включено (кликните по столу; Esc/L — освободить)'
+          ? '🔒 Курсор заблокирован внутри монитора игры (Esc или L — освободить)'
           : '🔓 Свободный курсор включён',
         '#38bdf8'
       );
@@ -1241,7 +1559,6 @@
         b.classList.toggle('active', b.getAttribute('data-game-mode') === mode);
       });
 
-      // Selecting Russian Pyramid automatically pre-selects authentic narrow Russian pockets!
       if (mode === 'pyramid' && this.settings.pocketSize !== 'russian') {
         this.setPocketSizeProfile('russian', false);
       } else if (mode === '8ball' && this.settings.pocketSize === 'russian') {
@@ -1294,6 +1611,52 @@
       if (hudLockBtn) {
         hudLockBtn.addEventListener('click', () => this.toggleCursorLockSetting());
       }
+      const fsBtn = document.getElementById('fullscreenHudBtn');
+      if (fsBtn) {
+        fsBtn.addEventListener('click', () => this.toggleFullscreen());
+      }
+
+      // Mobile / Touch HUD Toggles: Fine Aim, Spin Drawer, Chat Drawer, Ball-in-Hand Confirm
+      const fineBtn = document.getElementById('fineAimHudBtn');
+      if (fineBtn) {
+        fineBtn.addEventListener('click', () => {
+          this.fineAimActive = !this.fineAimActive;
+          fineBtn.classList.toggle('active-cam', this.fineAimActive);
+          this.showBanner(
+            this.fineAimActive ? '🎯 Точный снайперский прицел: ВКЛ' : '🎯 Обычная скорость прицела',
+            '#38bdf8'
+          );
+        });
+      }
+
+      const spinToggleBtn = document.getElementById('mobileSpinToggleBtn');
+      const spinPanel = document.getElementById('spinPanelBox');
+      if (spinToggleBtn && spinPanel) {
+        spinToggleBtn.addEventListener('click', () => {
+          this.mobileSpinOpen = !this.mobileSpinOpen;
+          spinPanel.classList.toggle('mobile-open', this.mobileSpinOpen);
+          spinToggleBtn.classList.toggle('active-cam', this.mobileSpinOpen);
+        });
+      }
+
+      const chatToggleBtn = document.getElementById('mobileChatToggleBtn');
+      if (chatToggleBtn) {
+        chatToggleBtn.addEventListener('click', () => {
+          this.mobileChatOpen = !this.mobileChatOpen;
+          const cw = document.getElementById('chatWidget');
+          cw.classList.toggle('hidden', !this.mobileChatOpen);
+          chatToggleBtn.classList.toggle('active-cam', this.mobileChatOpen);
+          if (this.mobileChatOpen) {
+            this.unreadChatCount = 0;
+            this.updateChatUnreadBadge();
+          }
+        });
+      }
+
+      const confirmPlaceBtn = document.getElementById('confirmCuePlaceBtn');
+      if (confirmPlaceBtn) {
+        confirmPlaceBtn.addEventListener('click', () => this.confirmBallInHandPlacement());
+      }
 
       // Online Lobby Buttons
       document.getElementById('createRoomBtn').addEventListener('click', () => {
@@ -1318,8 +1681,8 @@
         const btn = document.getElementById('copyInviteBtn');
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(url).then(() => {
-            btn.textContent = '✅ Ссылка скопирована!';
-            setTimeout(() => { btn.textContent = '📋 Ссылка-приглашение'; }, 2000);
+            btn.textContent = '✅ Скопировано!';
+            setTimeout(() => { btn.textContent = '📋 Ссылка'; }, 2000);
           }).catch(() => {});
         } else {
           window.prompt('Скопируйте ссылку для друзей:', url);
@@ -1344,7 +1707,6 @@
         });
       });
 
-      // Chat & Quick Emoji Reactions
       const sendChat = (text) => {
         const clean = (text || '').trim();
         if (!clean) return;
@@ -1366,7 +1728,6 @@
         btn.addEventListener('click', () => sendChat(btn.getAttribute('data-quick-react')));
       });
 
-      // Offline Team Presets
       document.querySelectorAll('[data-team-preset]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const preset = btn.getAttribute('data-team-preset');
@@ -1416,18 +1777,23 @@
           if (!this.onlineRoom) {
             this.createOnlineRoomUI();
           } else if (this.isOnlineHost()) {
+            // Engage Pointer Lock synchronously inside host's click gesture BEFORE WS message roundtrip!
+            this.tryEngagePointerLock(true);
             this.net.send({ type: 'start_match' });
           }
           return;
         }
         this.startNewMatch();
+        // Engage Pointer Lock synchronously right as offline match starts so cursor NEVER drifts onto Monitor 2!
+        this.tryEngagePointerLock();
       });
 
       document.getElementById('camToggleBtn').addEventListener('click', () => this.toggleCameraViewUI());
       document.getElementById('soundToggleBtn').addEventListener('click', () => this.toggleSoundUI());
       document.getElementById('pauseBtn').addEventListener('click', () => this.togglePause(true));
 
-      // Interactive Left Power Slider
+      // Ergonomic Left Cue Power Slider (Primary shoot control on Smartphones + secondary on PC!)
+      const powerPanel = document.getElementById('powerPanelBox');
       const powerTrack = document.getElementById('powerTrack');
       let draggingSlider = false;
       const updateSliderPower = (clientY) => {
@@ -1437,17 +1803,20 @@
         this.syncMyOnlineAim();
       };
 
-      powerTrack.addEventListener('pointerdown', (e) => {
+      const startSliderDrag = (e) => {
         window.Pool3D.sound.init();
         if (this.state !== 'playing' || this.phase !== 'aiming' || !this.canControlActiveTurn()) return;
+        e.preventDefault();
         draggingSlider = true;
-        powerTrack.setPointerCapture(e.pointerId);
+        try { powerPanel.setPointerCapture(e.pointerId); } catch (_) {}
         updateSliderPower(e.clientY);
-      });
-      powerTrack.addEventListener('pointermove', (e) => {
+      };
+
+      powerPanel.addEventListener('pointerdown', startSliderDrag);
+      powerPanel.addEventListener('pointermove', (e) => {
         if (draggingSlider) updateSliderPower(e.clientY);
       });
-      powerTrack.addEventListener('pointerup', () => {
+      const finishSliderDrag = () => {
         if (!draggingSlider) return;
         draggingSlider = false;
         if (this.pullPower >= 0.04 && this.phase === 'aiming' && this.canControlActiveTurn()) {
@@ -1457,7 +1826,9 @@
           this.updatePowerUI();
           this.syncMyOnlineAim();
         }
-      });
+      };
+      powerPanel.addEventListener('pointerup', finishSliderDrag);
+      powerPanel.addEventListener('pointercancel', finishSliderDrag);
 
       // Interactive Cue-Ball Spin Widget
       const spinPad = document.getElementById('spinBallPad');
@@ -1480,13 +1851,14 @@
       spinPad.addEventListener('pointerdown', (e) => {
         if (!this.canControlActiveTurn()) return;
         draggingSpin = true;
-        spinPad.setPointerCapture(e.pointerId);
+        try { spinPad.setPointerCapture(e.pointerId); } catch (_) {}
         updateSpinFromEvent(e);
       });
       spinPad.addEventListener('pointermove', (e) => {
         if (draggingSpin) updateSpinFromEvent(e);
       });
       spinPad.addEventListener('pointerup', () => { draggingSpin = false; });
+      spinPad.addEventListener('pointercancel', () => { draggingSpin = false; });
 
       document.getElementById('resetSpinBtn').addEventListener('click', () => {
         if (!this.canControlActiveTurn()) return;
@@ -1496,15 +1868,23 @@
         this.syncMyOnlineAim();
       });
 
-      document.getElementById('resumeGameBtn').addEventListener('click', () => this.togglePause(false));
+      document.getElementById('resumeGameBtn').addEventListener('click', () => {
+        this.togglePause(false);
+        this.tryEngagePointerLock();
+      });
       document.getElementById('restartGameBtn').addEventListener('click', () => {
         document.getElementById('pauseModal').classList.add('hidden');
         if (this.isOnlineMatch) {
-          if (this.isOnlineHost()) this.net.send({ type: 'start_match' });
-          else this.showBanner('Только хост комнаты может перезапустить матч', '#f59e0b');
+          if (this.isOnlineHost()) {
+            this.tryEngagePointerLock(true);
+            this.net.send({ type: 'start_match' });
+          } else {
+            this.showBanner('Только хост комнаты может перезапустить матч', '#f59e0b');
+          }
           this.state = 'playing';
         } else {
           this.startNewMatch();
+          this.tryEngagePointerLock();
         }
       });
       document.getElementById('backToMenuBtn').addEventListener('click', () => this.returnToMenu());
@@ -1512,6 +1892,7 @@
       document.getElementById('rematchBtn').addEventListener('click', () => {
         if (this.isOnlineMatch) {
           if (this.isOnlineHost()) {
+            this.tryEngagePointerLock(true);
             this.net.send({ type: 'start_match' });
           } else {
             this.showBanner('Ожидаем запуска реванша хостом...', '#38bdf8');
@@ -1520,6 +1901,7 @@
         }
         document.getElementById('gameOverModal').classList.add('hidden');
         this.startNewMatch();
+        this.tryEngagePointerLock();
       });
       document.getElementById('overMenuBtn').addEventListener('click', () => this.returnToMenu());
     }
@@ -1636,7 +2018,7 @@
     toggleCameraViewUI() {
       const isTop = this.renderer.toggleTopView();
       const btn = document.getElementById('camToggleBtn');
-      btn.textContent = isTop ? '🎥 3D Вид (V)' : '📷 Сверху (V)';
+      btn.textContent = isTop ? '🎥 3D' : '📷 2D';
       btn.classList.toggle('active-cam', isTop);
     }
 
@@ -1655,6 +2037,7 @@
         document.getElementById('pauseModal').classList.add('hidden');
         this.lastTime = performance.now();
       }
+      this.updateLockPromptBanner();
     }
 
     returnToMenu() {
@@ -1672,6 +2055,8 @@
       document.getElementById('gameOverModal').classList.add('hidden');
       document.getElementById('gameHUD').classList.add('hidden');
       document.getElementById('menuOverlay').classList.remove('hidden');
+      this.updateLockPromptBanner();
+      this.updateBallInHandConfirmBtn();
     }
 
     updatePowerUI() {
@@ -1683,8 +2068,8 @@
 
     updateSpinIndicatorUI() {
       const dot = document.getElementById('spinTipDot');
-      const offsetX = this.spin.x * 38;
-      const offsetY = -this.spin.y * 38;
+      const offsetX = this.spin.x * 36;
+      const offsetY = -this.spin.y * 36;
       dot.style.transform = `translate(calc(-50% + ${offsetX.toFixed(1)}px), calc(-50% + ${offsetY.toFixed(1)}px))`;
 
       const lbl = document.getElementById('spinTextLabel');
@@ -1699,7 +2084,7 @@
     // ===================== OFFLINE MATCH FLOW & RULES ENGINE =====================
     startNewMatch() {
       this.isOnlineMatch = false;
-      document.getElementById('chatWidget').classList.add('hidden');
+      this.setChatVisibility(false);
       this.physics.setPocketProfile(this.settings.pocketSize);
       this.renderer.rebuildPocketGeometry();
       this.renderer.setFeltTheme(this.settings.feltTheme);
@@ -1770,6 +2155,7 @@
       this.pullPower = 0;
       this.updatePowerUI();
       this.phase = 'rolling';
+      this.updateBallInHandConfirmBtn();
       this.updateHUD();
     }
 
@@ -1888,7 +2274,6 @@
       this.spin.y = 0;
       this.updateSpinIndicatorUI();
 
-      // ---- RUSSIAN FREE PYRAMID («АМЕРИКАНКА») ----
       if (this.settings.mode === 'pyramid') {
         if (log.firstHitBallId === null) {
           window.Pool3D.sound.playFoul();
@@ -2014,7 +2399,6 @@
         return;
       }
 
-      // Classic 8-Ball
       const oppIdx = 1 - meIdx;
       const pocketed8 = pocketedObjs.includes(8);
       const wasShootingAt8 = log.legalTargetsBefore.length === 1 && log.legalTargetsBefore[0] === 8;
@@ -2105,7 +2489,7 @@
             this.balls, this.balls[0].x, this.balls[0].y, kitchenReq
           );
           this.showBanner(
-            bannerMsg || `Биток в руке — ${member.name} (${team.shortName}), выберите место ЛКМ`,
+            bannerMsg || `Биток в руке — ${member.name} (${team.shortName})`,
             team.color
           );
         } else {
@@ -2114,12 +2498,16 @@
           if (bannerMsg) this.showBanner(bannerMsg, team.color);
         }
       }
+      this.updateBallInHandConfirmBtn();
       this.updateHUD();
     }
 
     endMatch(winnerTeamIdx, reason) {
       this.releasePointerLock();
       this.state = 'over';
+      this.updateLockPromptBanner();
+      this.updateBallInHandConfirmBtn();
+
       const winTeam = this.teams[winnerTeamIdx] || this.teams[0];
       const hasHumanWinner = winTeam.members.some((m) => !m.isBot);
       window.Pool3D.sound.playWin(hasHumanWinner);
@@ -2212,25 +2600,25 @@
 
       const pingTxt = (this.isOnlineMatch && this.net.latencyMs) ? ` • ${this.net.latencyMs}мс` : '';
       let modeTitle = this.isOnlineMatch
-        ? `ОНЛАЙН ${this.onlineRoom ? this.onlineRoom.code : ''}${pingTxt}`
-        : 'ПУЛ «ВОСЬМЁРКА»';
+        ? `${this.onlineRoom ? this.onlineRoom.code : 'ONLINE'}${pingTxt}`
+        : '8-BALL';
       if (!this.isOnlineMatch) {
-        if (this.settings.mode === '9ball') modeTitle = 'ПУЛ «ДЕВЯТКА»';
-        else if (this.settings.mode === 'pyramid') modeTitle = 'РУССКАЯ ПИРАМИДА';
-        else if (this.settings.mode === 'free') modeTitle = this.tieBreakActive ? 'ЗОЛОТОЙ ШАР!' : 'СВОБОДНЫЙ ПУЛ';
+        if (this.settings.mode === '9ball') modeTitle = '9-BALL';
+        else if (this.settings.mode === 'pyramid') modeTitle = 'РУС. ПИРАМИДА';
+        else if (this.settings.mode === 'free') modeTitle = this.tieBreakActive ? 'ЗОЛОТОЙ ШАР!' : 'СВОБОДНЫЙ';
       }
 
       let statusText;
       if (this.phase === 'rolling') {
-        statusText = 'Шары в движении...';
+        statusText = 'Движение...';
       } else if (this.isOnlineMatch && this.canControlActiveTurn()) {
-        statusText = this.phase === 'ball_in_hand' ? '🔔 ВАША РУКА (ЛКМ)' : '🔔 ВАШ УДАР!';
+        statusText = this.phase === 'ball_in_hand' ? '🔔 ВАША РУКА' : '🔔 ВАШ УДАР!';
       } else if (this.phase === 'ball_in_hand') {
         statusText = `Рука: ${activeMember.name}`;
       } else if (activeMember.isBot) {
-        statusText = `🤖 ${activeMember.name} целится...`;
+        statusText = `🤖 ${activeMember.name}`;
       } else {
-        statusText = `🎱 Бьёт: ${activeMember.name}`;
+        statusText = `🎱 ${activeMember.name}`;
       }
 
       const cardsHTML = this.teams.map((t, tIdx) => {
@@ -2240,7 +2628,7 @@
 
         if (this.settings.mode === '8ball') {
           if (!this.groupsAssigned) {
-            groupText = 'Открытый стол';
+            groupText = 'Откр.';
             rackHTML = this.buildMiniBallsHTML(tIdx === 0 ? [1, 2, 3, 4, 5, 6, 7] : [9, 10, 11, 12, 13, 14, 15]);
           } else {
             const ids = t.group === 'solids' ? [1, 2, 3, 4, 5, 6, 7] : [9, 10, 11, 12, 13, 14, 15];
@@ -2248,16 +2636,16 @@
               const b = this.balls.find((x) => x.id === id);
               return b && b.active;
             });
-            groupText = rem.length === 0 ? 'Шар №8!' : (t.group === 'solids' ? 'Сплошные' : 'Полосатые');
+            groupText = rem.length === 0 ? '№8!' : (t.group === 'solids' ? '1–7' : '9–15');
             rackHTML = this.buildMiniBallsHTML(rem.length === 0 ? [8] : ids);
           }
         } else if (this.settings.mode === '9ball') {
           const legal = this.getLegalTargetIdsForCurrentPlayer();
-          groupText = `Очки: ${t.score} • Цель №${legal[0] || 9}`;
+          groupText = `${t.score} • Цель №${legal[0] || 9}`;
         } else if (this.settings.mode === 'pyramid') {
-          groupText = this.teams.length === 2 ? `Шары: ${t.score} / 8` : `Шары: ${t.score}`;
+          groupText = this.teams.length === 2 ? `${t.score}/8` : `${t.score}`;
         } else {
-          groupText = `Очки: ${t.score}`;
+          groupText = `${t.score} очк.`;
         }
 
         const rosterHTML = t.members.map((m, mIdx) => {
@@ -2270,7 +2658,7 @@
             (isNextOnTeam ? ' next-up' : '') +
             offlineClass;
           const icon = isShooter ? '🎱' : (m.isBot ? '🤖' : '🧑');
-          return `<span class="${cls}" title="Ударов: ${m.shots}, Забито: ${m.potted}">${icon} ${m.name}${isMe ? ' ★' : ''}</span>`;
+          return `<span class="${cls}" title="Ударов: ${m.shots}, Забито: ${m.potted}">${icon} ${m.name}${isMe ? '★' : ''}</span>`;
         }).join('');
 
         return `
@@ -2319,7 +2707,6 @@
             this.updateSpinIndicatorUI();
           }
 
-          // Deterministic fixed-step lockstep roll (exact match to server FIXED_DT = 1/60, 0 rubber-banding!)
           if (this.phase === 'rolling') {
             this.onlinePhysAccum += dt;
             while (this.onlinePhysAccum >= FIXED_DT) {

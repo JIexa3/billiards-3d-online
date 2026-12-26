@@ -408,6 +408,7 @@
         savedDist: 1.85,
         eye: [-1.6, 0, 0.8],
         fov: 44 * (Math.PI / 180),
+        activeFov: 44 * (Math.PI / 180),
         projMat: mat4Create(),
         viewMat: mat4Create(),
         vpMat: mat4Create(),
@@ -876,20 +877,51 @@
       c.target[1] += (c.desiredTarget[1] - c.target[1]) * lerpRate;
       c.target[2] += (c.desiredTarget[2] - c.target[2]) * lerpRate;
 
-      const activeDist = (game.phase === 'rolling' && !c.topView)
-        ? Math.max(c.dist, 2.25)
-        : c.dist;
+      const aspect = Math.max(0.18, this.width / Math.max(1, this.height));
+      const isPortrait = aspect < 0.95;
+
+      // Widen vertical FOV slightly on narrow portrait phone screens so 3D balls & rails stay well-framed
+      c.activeFov = isPortrait ? (54 * Math.PI / 180) : c.fov;
+      const tanHalfFov = Math.tan(c.activeFov * 0.5);
+
+      let activeDist;
+      if (c.topView) {
+        if (isPortrait) {
+          // Table rotated vertically on portrait smartphones: fit 1.92m width horizontally & 3.45m length vertically!
+          const distForWidth = 0.98 / Math.max(0.15, aspect * tanHalfFov);
+          const distForHeight = 1.76 / tanHalfFov;
+          activeDist = Math.max(distForWidth, distForHeight);
+        } else {
+          // Landscape / desktop top-down: fit 3.35m length horizontally & 1.95m width vertically
+          const distForWidth = 1.72 / Math.max(0.3, aspect * tanHalfFov);
+          const distForHeight = 1.02 / tanHalfFov;
+          activeDist = Math.max(2.68, distForWidth, distForHeight);
+        }
+      } else {
+        const baseDist = (game.phase === 'rolling') ? Math.max(c.dist, 2.25) : c.dist;
+        const portraitBoost = isPortrait ? Math.min(1.42, 1.05 / Math.max(0.42, aspect)) : 1.0;
+        activeDist = baseDist * portraitBoost;
+      }
+
       const activePitch = (game.phase === 'rolling' && !c.topView)
         ? Math.max(c.pitch, 0.52)
         : (game.phase === 'ball_in_hand' && !c.topView)
           ? Math.max(c.pitch, 0.72)
           : c.pitch;
 
+      let upVec = [0, 0, 1];
       if (c.topView) {
-        // Fixed standard horizontal orientation in top-down tactical view!
-        c.eye[0] = c.target[0];
-        c.eye[1] = c.target[1] - 0.08;
-        c.eye[2] = c.target[2] + activeDist;
+        if (isPortrait) {
+          // Rotate overhead camera 90 deg on portrait phones so 2:1 pool table fills vertical phone screen!
+          c.eye[0] = c.target[0] - 0.001;
+          c.eye[1] = c.target[1];
+          c.eye[2] = c.target[2] + activeDist;
+          upVec = [1, 0, 0];
+        } else {
+          c.eye[0] = c.target[0];
+          c.eye[1] = c.target[1] - 0.001;
+          c.eye[2] = c.target[2] + activeDist;
+        }
       } else {
         const cosP = Math.cos(activePitch);
         const sinP = Math.sin(activePitch);
@@ -898,9 +930,8 @@
         c.eye[2] = c.target[2] + sinP * activeDist;
       }
 
-      const aspect = Math.max(0.5, this.width / Math.max(1, this.height));
-      mat4Perspective(c.projMat, c.fov, aspect, 0.06, 16.0);
-      mat4LookAt(c.viewMat, c.eye, c.target, [0, 0, 1]);
+      mat4Perspective(c.projMat, c.activeFov, aspect, 0.06, 18.0);
+      mat4LookAt(c.viewMat, c.eye, c.target, upVec);
       mat4Multiply(c.vpMat, c.projMat, c.viewMat);
 
       for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
@@ -937,8 +968,8 @@
       const ndcX = (sx / this.width) * 2 - 1;
       const ndcY = 1 - (sy / this.height) * 2;
 
-      const aspect = this.width / Math.max(1, this.height);
-      const tanHalf = Math.tan(c.fov * 0.5);
+      const aspect = Math.max(0.18, this.width / Math.max(1, this.height));
+      const tanHalf = Math.tan((c.activeFov || c.fov) * 0.5);
 
       // Extract camera basis from viewMat (transpose of upper 3x3)
       const vm = c.viewMat;

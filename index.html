@@ -2,33 +2,49 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Бильярд 3D Онлайн — Американский и Русский Пул до 8 Игроков</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Бильярд 3D Онлайн — ПК и Смартфоны (до 8 Игроков)</title>
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
   <!-- Hardware-Accelerated WebGL 3D Scene Canvas -->
   <canvas id="glCanvas"></canvas>
-  <!-- Synchronized 2D Aiming Laser, Ghost Ball & Callouts Overlay -->
-  <canvas id="hudCanvas"></canvas>
+  <!-- Synchronized 2D Aiming Laser, Ghost Ball & Touch/Mouse Surface -->
+  <canvas id="hudCanvas" tabindex="-1"></canvas>
 
   <!-- In-Game HUD -->
   <div id="gameHUD" class="game-hud hidden">
-    <!-- Top Multi-Team Scoreboard -->
+    <!-- Top Multi-Team Scoreboard & Adaptive Controls -->
     <header class="top-bar">
       <div id="teamsScoreboard" class="scoreboard"></div>
 
       <div class="top-actions">
-        <button id="cursorLockHudBtn" type="button" class="hud-btn active-cam" title="Удерживать курсор в пределах экрана (клавиша L)">🔒 Курсор (L)</button>
-        <button id="camToggleBtn" type="button" class="hud-btn" title="Переключить вид сверху / 3D (клавиша V)">📷 Сверху (V)</button>
+        <button id="cursorLockHudBtn" type="button" class="hud-btn desktop-only active-cam" title="Фиксация курсора на игровом мониторе (клавиша L)">🔒 Захват (L)</button>
+        <button id="fullscreenHudBtn" type="button" class="hud-btn icon-only desktop-only" title="Полный экран (клавиша F)">⛶</button>
+        <button id="fineAimHudBtn" type="button" class="hud-btn" title="Снайперский точный прицел (на ПК также Shift)">🎯 Точно</button>
+        <button id="mobileSpinToggleBtn" type="button" class="hud-btn mobile-only" title="Винт битка">🌀 Винт</button>
+        <button id="mobileChatToggleBtn" type="button" class="hud-btn mobile-only hidden" title="Открыть чат">💬</button>
+        <button id="camToggleBtn" type="button" class="hud-btn" title="Вид сверху 2D / 3D (клавиша V)">📷 2D</button>
         <button id="soundToggleBtn" type="button" class="hud-btn icon-only" title="Звук (клавиша M)">🔊</button>
-        <button id="pauseBtn" type="button" class="hud-btn icon-only" title="Пауза (Esc / P)">⏸</button>
+        <button id="pauseBtn" type="button" class="hud-btn icon-only" title="Меню / Пауза (Esc)">⏸</button>
       </div>
     </header>
 
-    <!-- Left Interactive Cue Power Slider -->
-    <aside class="power-panel" title="Потяните вниз для удара кием (или зажмите ЛКМ на столе)">
-      <div class="power-title">СИЛА</div>
+    <!-- Multi-Monitor Cursor Lock Prompt Pill (shown on PC whenever cursor isn't locked yet) -->
+    <button id="pointerLockPrompt" type="button" class="lock-prompt-pill hidden">
+      🔒 Нажмите здесь или по столу, чтобы курсор не уходил на 2-й монитор (Esc — освободить)
+    </button>
+
+    <!-- Floating Mobile / Touch Ball-in-Hand Confirmation Button -->
+    <button id="confirmCuePlaceBtn" type="button" class="confirm-place-btn hidden">
+      ✅ Поставить биток сюда
+    </button>
+
+    <!-- Left Ergonomic Cue Power Slider (Thumb shoot bar on phones + PC!) -->
+    <aside id="powerPanelBox" class="power-panel" title="Потяните ползунок вниз и отпустите для удара кием">
+      <div class="power-title">УДАР</div>
       <div id="powerTrack" class="power-track">
         <div id="powerFill" class="power-fill"></div>
         <div id="powerHandle" class="power-handle"></div>
@@ -36,13 +52,13 @@
       <div id="powerLabel" class="power-val">0%</div>
     </aside>
 
-    <!-- Bottom-Right Cue-Ball Spin / English Widget -->
-    <aside class="spin-panel">
+    <!-- Bottom-Right Cue-Ball Spin / English Widget (Drawer on mobile, docked on PC) -->
+    <aside id="spinPanelBox" class="spin-panel">
       <div class="spin-header">
-        <span>ВИНТ (WASD)</span>
+        <span>ВИНТ БИТКА</span>
         <button id="resetSpinBtn" type="button" class="mini-reset" title="Сбросить винт в центр (клавиша R)">Сброс</button>
       </div>
-      <div id="spinBallPad" class="spin-ball" title="Выберите точку удара накладки кия по битку (или клавишами W/A/S/D)">
+      <div id="spinBallPad" class="spin-ball" title="Выберите точку удара накладки кия по битку">
         <div class="spin-cross-h"></div>
         <div class="spin-cross-v"></div>
         <div id="spinTipDot" class="spin-dot"></div>
@@ -50,13 +66,13 @@
       <div id="spinTextLabel" class="spin-status">Центр</div>
     </aside>
 
-    <!-- Bottom Micro-Hint Strip -->
-    <footer class="bottom-hint">
-      <span>🖱️ <strong>Мышь:</strong> прицел (<code>Shift</code> — точно, <code>L</code> — курсор в окне)</span>
+    <!-- Bottom Micro-Hint Strip (Desktop) -->
+    <footer class="bottom-hint desktop-only">
+      <span>🖱️ <strong>Мышь:</strong> прицел (<code>Shift</code> — точно, <code>L</code> — блок от 2-го монитора)</span>
       <span>•</span>
       <span>🎱 <strong>ЛКМ + назад:</strong> удар</span>
       <span>•</span>
-      <span>🌀 <strong>WASD / Стрелки:</strong> винт битка</span>
+      <span>🌀 <strong>Пробел+мышь / WASD:</strong> винт</span>
       <span>•</span>
       <span>🎥 <strong>ПКМ / Колесо / V:</strong> 3D-камера</span>
     </footer>
@@ -85,9 +101,9 @@
   <section id="menuOverlay" class="overlay">
     <div class="menu-card">
       <div class="menu-head">
-        <span class="club-tag">🌐 ОНЛАЙН LOCKSTEP v2 • АМЕРИКАНСКИЙ ПУЛ И РУССКИЙ БИЛЬЯРД</span>
+        <span class="club-tag">🌐 ПК И СМАРТФОНЫ • АМЕРИКАНСКИЙ ПУЛ И РУССКИЙ БИЛЬЯРД</span>
         <h1>БИЛЬЯРД 3D ONLINE</h1>
-        <p>Командная игра до 8 человек без рассинхрона, выбор американских или строгих русских луз и захват курсора в окне</p>
+        <p>Играйте с друзьями онлайн с телефона или ПК (до 8 человек по командам), выбирайте размер луз и режим игры</p>
       </div>
 
       <div class="settings-grid two-col">
@@ -95,7 +111,7 @@
           <span class="s-label">Режим игры:</span>
           <div class="chips">
             <button type="button" class="chip active" data-opp-type="online">🌐 Онлайн</button>
-            <button type="button" class="chip" data-opp-type="teams">👥 На 1 ПК (до 8)</button>
+            <button type="button" class="chip" data-opp-type="teams">👥 На 1 устр. (до 8)</button>
             <button type="button" class="chip" data-opp-type="bot">🤖 С ИИ</button>
             <button type="button" class="chip" data-opp-type="solo">🏋️ Соло</button>
           </div>
@@ -116,16 +132,16 @@
         <div class="setting-row">
           <span class="s-label">Размер луз:</span>
           <div class="chips">
-            <button type="button" class="chip active" data-pocket-opt="american" title="Широкие принимающие лузы американского пула">🇺🇸 Американские (широкие)</button>
-            <button type="button" class="chip" data-pocket-opt="tournament" title="Средние турнирные лузы">🏆 Турнирные</button>
-            <button type="button" class="chip" data-pocket-opt="russian" title="Строгие узкие лузы русского бильярда">🇷🇺 Русские (узкие)</button>
+            <button type="button" class="chip active" data-pocket-opt="american">🇺🇸 Американские</button>
+            <button type="button" class="chip" data-pocket-opt="tournament">🏆 Турнирные</button>
+            <button type="button" class="chip" data-pocket-opt="russian">🇷🇺 Русские (узкие)</button>
           </div>
         </div>
 
-        <div class="setting-row">
-          <span class="s-label">Курсор мыши:</span>
+        <div class="setting-row desktop-only">
+          <span class="s-label">Мульти-монитор:</span>
           <div class="chips">
-            <button type="button" id="menuLockCursorBtn" class="chip active" title="Не даёт курсору улетать за пределы окна игры или на второй монитор (клавиша L)">🔒 ВКЛ (не уходит за экран)</button>
+            <button type="button" id="menuLockCursorBtn" class="chip active">🔒 ВКЛ (защита для 2+ мониторов)</button>
           </div>
         </div>
       </div>
@@ -135,18 +151,18 @@
         <div id="onlineEntryPanel" class="online-entry">
           <div class="online-entry-top">
             <div class="nick-field">
-              <label for="onlineNickInput" class="s-label">Ваш ник:</label>
-              <input id="onlineNickInput" type="text" class="slot-name-input big-inp" maxlength="16" placeholder="Например: Алекс" />
+              <label for="onlineNickInput" class="s-label">Ник:</label>
+              <input id="onlineNickInput" type="text" class="slot-name-input big-inp" maxlength="16" placeholder="Ваше имя" />
             </div>
 
             <button id="createRoomBtn" type="button" class="chip active big-chip">➕ Создать комнату</button>
 
             <div class="join-code-box">
               <input id="joinCodeInput" type="text" class="slot-name-input code-inp" maxlength="6" placeholder="КОД" />
-              <button id="joinRoomBtn" type="button" class="chip active big-chip">Войти по коду</button>
+              <button id="joinRoomBtn" type="button" class="chip active big-chip">Войти</button>
             </div>
 
-            <button id="toggleServerInputBtn" type="button" class="chip" title="Настроить URL сервера">⚙ Сервер</button>
+            <button id="toggleServerInputBtn" type="button" class="chip" title="Настроить URL сервера">⚙</button>
           </div>
 
           <div id="customServerRow" class="custom-server-row hidden">
@@ -155,8 +171,8 @@
           </div>
 
           <div class="public-rooms-header">
-            <span id="onlineConnStatus" class="conn-status">Выберите «Создать комнату» или войдите по коду / ссылке друга</span>
-            <button id="refreshRoomsBtn" type="button" class="chip">🔄 Обновить комнаты</button>
+            <span id="onlineConnStatus" class="conn-status">Создайте комнату или войдите по коду / ссылке друга</span>
+            <button id="refreshRoomsBtn" type="button" class="chip">🔄 Обновить</button>
           </div>
 
           <div id="publicRoomsList" class="public-rooms-list">
@@ -168,9 +184,9 @@
         <div id="onlineRoomLobby" class="online-room-lobby hidden">
           <div class="team-builder-bar">
             <div class="room-badge-group">
-              <span class="s-label">Код комнаты:</span>
+              <span class="s-label">Код:</span>
               <strong id="lobbyRoomCodeLabel" class="room-code-pill">-----</strong>
-              <button id="copyInviteBtn" type="button" class="chip active">📋 Ссылка-приглашение</button>
+              <button id="copyInviteBtn" type="button" class="chip active">📋 Ссылка</button>
               <button id="leaveRoomBtn" type="button" class="chip danger-chip">Выйти</button>
             </div>
 
@@ -186,10 +202,10 @@
           <div id="onlineTeamsGrid" class="team-columns-grid"></div>
 
           <div class="rotation-bar">
-            <span class="s-label">Ротация внутри команды:</span>
+            <span class="s-label">Ротация в команде:</span>
             <div class="chips">
-              <button type="button" class="chip active" data-online-rot="scotch">🔄 Смена каждый удар (Scotch Doubles)</button>
-              <button type="button" class="chip" data-online-rot="streak">🔥 Серия одного игрока до промаха</button>
+              <button type="button" class="chip active" data-online-rot="scotch">🔄 Каждый удар (Scotch)</button>
+              <button type="button" class="chip" data-online-rot="streak">🔥 До промаха</button>
             </div>
           </div>
         </div>
@@ -199,13 +215,13 @@
       <div id="teamBuilderSection" class="team-builder hidden">
         <div class="team-builder-bar">
           <div class="preset-group">
-            <span class="s-label">Быстрый состав:</span>
-            <button type="button" class="chip" data-team-preset="1v1">1×1 (2)</button>
-            <button type="button" class="chip" data-team-preset="2v2">2×2 (4)</button>
-            <button type="button" class="chip" data-team-preset="3v3">3×3 (6)</button>
-            <button type="button" class="chip active" data-team-preset="4v4">4×4 (8 чел.)</button>
-            <button type="button" class="chip" data-team-preset="2v2v2">3 ком. 2×2×2</button>
-            <button type="button" class="chip" data-team-preset="2v2v2v2">4 ком. 2×2×2×2 (8)</button>
+            <span class="s-label">Состав:</span>
+            <button type="button" class="chip" data-team-preset="1v1">1×1</button>
+            <button type="button" class="chip" data-team-preset="2v2">2×2</button>
+            <button type="button" class="chip" data-team-preset="3v3">3×3</button>
+            <button type="button" class="chip active" data-team-preset="4v4">4×4 (8)</button>
+            <button type="button" class="chip" data-team-preset="2v2v2">2×2×2</button>
+            <button type="button" class="chip" data-team-preset="2v2v2v2">2×2×2×2</button>
           </div>
           <span id="totalPlayersBadge" class="players-count-pill">Участников: 8 / 8</span>
         </div>
@@ -213,32 +229,32 @@
         <div id="teamColumnsGrid" class="team-columns-grid"></div>
 
         <div class="rotation-bar">
-          <span class="s-label">Очерёдность внутри команды:</span>
+          <span class="s-label">Ротация в команде:</span>
           <div class="chips">
-            <button type="button" class="chip active" data-rot-opt="scotch">🔄 Смена каждый удар (Scotch Doubles)</button>
-            <button type="button" class="chip" data-rot-opt="streak">🔥 Серия одного игрока до промаха</button>
+            <button type="button" class="chip active" data-rot-opt="scotch">🔄 Каждый удар (Scotch)</button>
+            <button type="button" class="chip" data-rot-opt="streak">🔥 До промаха</button>
           </div>
         </div>
       </div>
 
       <!-- 1v1 AI Bots Selection -->
       <div id="botCardsSection" class="bots-section hidden">
-        <div class="sec-label">Выберите ИИ-соперника для дуэли:</div>
+        <div class="sec-label">Выберите ИИ-соперника:</div>
         <div id="botCardsGrid" class="bots-grid"></div>
       </div>
 
       <div class="settings-grid two-col">
         <div class="setting-row">
-          <span class="s-label">Линия прицела:</span>
+          <span class="s-label">Прицел:</span>
           <div class="chips">
-            <button type="button" class="chip" data-aim-opt="full">Полная</button>
+            <button type="button" class="chip" data-aim-opt="full">Полный</button>
             <button type="button" class="chip active" data-aim-opt="standard">Стандарт</button>
             <button type="button" class="chip" data-aim-opt="short">Профи</button>
           </div>
         </div>
 
         <div class="setting-row">
-          <span class="s-label">Сукно стола:</span>
+          <span class="s-label">Сукно:</span>
           <div class="chips">
             <button type="button" class="chip active" data-felt-opt="green">🟢 Изумруд</button>
             <button type="button" class="chip" data-felt-opt="blue">🔵 Синий</button>
@@ -257,7 +273,7 @@
   <section id="pauseModal" class="overlay hidden">
     <div class="dialog-card">
       <h2>Меню матча</h2>
-      <p>Курсор освобождён. Нажмите «Вернуться к столу» для продолжения.</p>
+      <p>Управление текущей партией.</p>
       <div class="dialog-btns">
         <button id="resumeGameBtn" type="button" class="cta-btn">▶ Вернуться к столу</button>
         <button id="restartGameBtn" type="button" class="sec-btn">🔄 Перезапустить партию</button>
