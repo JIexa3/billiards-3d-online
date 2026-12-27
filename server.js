@@ -8,6 +8,8 @@ const { WebSocketServer } = require('ws');
 
 const { BilliardPhysics, POCKET_PROFILES } = require('./js/physics.js');
 const { AI_BOTS, PoolBotAI } = require('./js/bots.js');
+const { ChessGame, CHESS_BOTS, chooseBestMove } = require('./js/chess-engine.js');
+const { DurakGame, DURAK_BOT_NAMES, chooseBotAction } = require('./js/durak-engine.js');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const PUBLIC_DIR = __dirname;
@@ -48,29 +50,32 @@ function cleanText(str, maxLen = 18) {
   return String(str || '').replace(/[\r\n\t<>]/g, '').trim().slice(0, maxLen);
 }
 
-// ===================== ULTRA-LIGHT DETERMINISTIC LOCKSTEP ROOM =====================
+// ============================================================================
+// 1. BILLIARDS 3D — DETERMINISTIC LOCKSTEP ROOM (UP TO 8 PLAYERS)
+// ============================================================================
 class OnlinePoolRoom {
   constructor(code, hostToken, hostName, isPublic = true) {
+    this.gameType = 'billiards';
     this.code = code;
     this.hostToken = hostToken;
     this.isPublic = !!isPublic;
-    this.status = 'lobby'; // 'lobby' | 'playing' | 'over'
+    this.status = 'lobby';
     this.createdAt = Date.now();
     this.lastHumanActivity = Date.now();
 
     this.settings = {
-      mode: '8ball',            // '8ball' | '9ball' | 'free' | 'pyramid'
-      pocketSize: 'american',   // 'american' | 'tournament' | 'russian'
-      teamCount: 2,             // 2..4
-      teamRotation: 'scotch',   // 'scotch' | 'streak'
-      aimGuide: 'standard',     // 'full' | 'standard' | 'short'
-      feltTheme: 'green',       // 'green' | 'blue' | 'red'
+      mode: '8ball',
+      pocketSize: 'american',
+      teamCount: 2,
+      teamRotation: 'scotch',
+      aimGuide: 'standard',
+      feltTheme: 'green',
       turnTimerSec: 60
     };
 
     this.lobbyTeams = [[], [], [], []];
     this.nextSlotId = 1;
-    this.clients = new Map(); // WebSocket -> { token, name }
+    this.clients = new Map();
 
     this.physics = new BilliardPhysics(this.settings.pocketSize);
     this.botAI = new PoolBotAI(AI_BOTS[1]);
@@ -117,8 +122,39 @@ class OnlinePoolRoom {
     return total;
   }
 
+  getMaxPlayers() {
+    return 8;
+  }
+
   getConnectedHumanCount() {
     return this.clients.size;
+  }
+
+  getHostName() {
+    for (const info of this.clients.values()) {
+      if (info.token === this.hostToken) return info.name;
+    }
+    return 'Игрок';
+  }
+
+  getPublicRoomSummary() {
+    const modeNames = { '8ball': '8-Ball', '9ball': '9-Ball', pyramid: 'Русская пирамида', free: 'Свободный' };
+    const pockNames = { american: 'Амер. лузы', tournament: 'Турнирные', russian: 'Рус. узкие лузы' };
+    return {
+      code: this.code,
+      gameType: 'billiards',
+      hostName: this.getHostName(),
+      mode: this.settings.mode,
+      pocketSize: this.settings.pocketSize,
+      teamCount: this.settings.teamCount,
+      players: this.getTotalLobbySlots(),
+      maxPlayers: 8,
+      summary: `${modeNames[this.settings.mode] || '8-Ball'} • ${pockNames[this.settings.pocketSize] || 'Амер. лузы'}`
+    };
+  }
+
+  hasReconnectToken(token) {
+    return !!(this.findLobbySlotByToken(token) || this.findMatchMemberByToken(token));
   }
 
   findLobbySlotByToken(token) {
@@ -288,7 +324,6 @@ class OnlinePoolRoom {
       if (patch.mode === '8ball' && this.settings.teamCount > 2) {
         this.rebalanceTeamCount(2);
       }
-      // Automatically suggest Russian narrow pockets when selecting Russian Pyramid (unless pocketSize also explicitly passed)
       if (patch.mode === 'pyramid' && !patch.pocketSize) {
         this.settings.pocketSize = 'russian';
         this.physics.setPocketProfile('russian');
@@ -355,7 +390,6 @@ class OnlinePoolRoom {
     this.broadcastRoomState();
   }
 
-  // ===================== MATCH START & LOCKSTEP EXECUTION =====================
   startMatch(token) {
     if (token !== this.hostToken) return;
     this.clearRollTimer();
@@ -581,10 +615,6 @@ class OnlinePoolRoom {
     this.executeCueShot(power);
   }
 
-  // DETERMINISTIC LOCKSTEP SHOT:
-  // 1. Broadcasts 1 immediate `shot_started` packet so all 8 clients run silky 60-144 FPS local physics with 0 rubber-banding!
-  // 2. Fast-simulates the exact `FIXED_DT = 1/60` trajectory in ~2.5 ms on the server (99% less CPU on Render Free!).
-  // 3. Schedules a single authoritative `turn_resolved` / `match_over` packet at exact rest time!
   executeCueShot(powerNorm) {
     const cueBall = this.balls[0];
     if (!cueBall.active) return;
@@ -615,8 +645,6 @@ class OnlinePoolRoom {
     this.pullPower = 0;
     this.phase = 'rolling';
 
-    // Capture exact post-strike initial snapshot AND snap server state to identical serialized numbers
-    // so both server and all clients step from bit-identical IEEE-754 initial conditions (0.000000m drift!)
     const initialBalls = this.serializeBalls(true);
     initialBalls.forEach((sb, idx) => {
       const b = this.balls[idx];
@@ -625,7 +653,6 @@ class OnlinePoolRoom {
       b.wx = sb.wx; b.wy = sb.wy; b.wz = sb.wz;
     });
 
-    // 1. Broadcast immediately to all clients (zero latency, zero mid-roll jitter packets!)
     this.broadcast({
       type: 'shot_started',
       yaw: this.aimYaw,
@@ -637,9 +664,8 @@ class OnlinePoolRoom {
       balls: initialBalls
     });
 
-    // 2. Fast-compute deterministic outcome at exact FIXED_DT = 1/60 (~2.5ms CPU!)
     let steps = 0;
-    const maxSteps = 960; // max 16s roll safety cap
+    const maxSteps = 960;
     while (this.physics.areBallsMoving(this.balls) && steps < maxSteps) {
       this.physics.step(this.balls, FIXED_DT, {
         onBallHit: (a, b) => {
@@ -658,7 +684,6 @@ class OnlinePoolRoom {
       steps++;
     }
 
-    // Ensure clean stop if cap hit
     this.balls.forEach((b) => {
       b.vx = b.vy = b.wx = b.wy = b.wz = 0;
       if (b.pocketing) {
@@ -676,7 +701,6 @@ class OnlinePoolRoom {
     }, rollDurationMs + 80);
   }
 
-  // Lightweight 15Hz idle/bot tick (runs ONLY for bot aiming & turn timeout!)
   stepSlowTick(dt) {
     if (this.status !== 'playing' || this.phase === 'rolling') return;
 
@@ -829,14 +853,12 @@ class OnlinePoolRoom {
 
     this.spin = { x: 0, y: 0 };
 
-    // ---- RUSSIAN FREE PYRAMID («АМЕРИКАНКА» — СО СВОЯКАМИ!) ----
     if (this.settings.mode === 'pyramid') {
       if (log.firstHitBallId === null) {
         wasFoul = true;
         if (scratched) this.respotBall(0, this.physics.HEAD_STRING_X);
         this.advanceTurnToNextTeam(true, 'ФОЛ: Биток не коснулся шаров!', true);
       } else {
-        // In Russian Free Pyramid, pocketing cue ball AFTER hitting an object ball is a valid "Свояк" (+1 point)!
         const totalScored = pocketedObjs.length + (scratched ? 1 : 0);
         if (totalScored > 0) {
           team.score += totalScored;
@@ -877,7 +899,6 @@ class OnlinePoolRoom {
       return;
     }
 
-    // ---- FREE POOL (POINTS) ----
     if (this.settings.mode === 'free') {
       if (scratched) {
         wasFoul = true;
@@ -939,7 +960,6 @@ class OnlinePoolRoom {
         this.advanceTurnToNextTeam(false);
       }
     } else {
-      // 8-Ball
       const oppIdx = 1 - meIdx;
       const pocketed8 = pocketedObjs.includes(8);
       const wasShootingAt8 = log.legalTargetsBefore.length === 1 && log.legalTargetsBefore[0] === 8;
@@ -1034,7 +1054,6 @@ class OnlinePoolRoom {
     });
   }
 
-  // ===================== SERIALIZATION & BROADCAST =====================
   serializeBalls(includeRot = true) {
     return this.balls.map((b) => {
       const obj = {
@@ -1060,6 +1079,7 @@ class OnlinePoolRoom {
   serializeRoomState() {
     return {
       code: this.code,
+      gameType: 'billiards',
       hostToken: this.hostToken,
       isPublic: this.isPublic,
       status: this.status,
@@ -1125,6 +1145,10 @@ class OnlinePoolRoom {
     };
   }
 
+  serializeGameForClient(_token) {
+    return this.status !== 'lobby' ? this.serializeGameState(null) : null;
+  }
+
   sendTo(ws, payload) {
     if (ws.readyState === 1) ws.send(JSON.stringify(payload));
   }
@@ -1151,14 +1175,718 @@ class OnlinePoolRoom {
   }
 }
 
-// ===================== HTTP SERVER =====================
+// ============================================================================
+// 2. CHESS FIDE — AUTHORITATIVE MULTIPLAYER & SPECTATOR ROOM
+// ============================================================================
+class OnlineChessRoom {
+  constructor(code, hostToken, hostName, isPublic = true) {
+    this.gameType = 'chess';
+    this.code = code;
+    this.hostToken = hostToken;
+    this.isPublic = !!isPublic;
+    this.status = 'lobby'; // 'lobby' | 'playing' | 'over'
+    this.createdAt = Date.now();
+    this.lastHumanActivity = Date.now();
+
+    this.settings = {
+      baseSec: 600,
+      incSec: 0,
+      hostColorPref: 'w'
+    };
+
+    this.clients = new Map(); // ws -> { token, name }
+    this.players = [];        // up to 2: [{ slotId, token, name, isBot, botLevel, connected }]
+    this.nextSlotId = 1;
+
+    this.chess = new ChessGame();
+    this.whitePlayer = null;
+    this.blackPlayer = null;
+    this.clocks = { w: 600, b: 600 };
+    this.drawOfferedBy = null;
+    this.botTimer = null;
+  }
+
+  clearRollTimer() {
+    if (this.botTimer) {
+      clearTimeout(this.botTimer);
+      this.botTimer = null;
+    }
+  }
+
+  getConnectedHumanCount() {
+    return this.clients.size;
+  }
+
+  getTotalLobbySlots() {
+    return this.players.length;
+  }
+
+  getMaxPlayers() {
+    // Allow spectators even when 2 seats are taken!
+    return 16;
+  }
+
+  getHostName() {
+    for (const info of this.clients.values()) {
+      if (info.token === this.hostToken) return info.name;
+    }
+    return this.players[0] ? this.players[0].name : 'Шахматист';
+  }
+
+  getPublicRoomSummary() {
+    const tc = this.settings.baseSec > 0
+      ? `${Math.round(this.settings.baseSec / 60)}+${this.settings.incSec}`
+      : 'Без часов';
+    return {
+      code: this.code,
+      gameType: 'chess',
+      hostName: this.getHostName(),
+      players: Math.min(2, this.players.length),
+      maxPlayers: 2,
+      summary: `ФИДЕ • Таймер ${tc}`
+    };
+  }
+
+  hasReconnectToken(token) {
+    return this.players.some((p) => !p.isBot && p.token === token);
+  }
+
+  addOrReconnectClient(ws, token, rawName) {
+    const name = cleanText(rawName, 16) || 'Шахматист';
+    this.lastHumanActivity = Date.now();
+
+    for (const [oldWs, info] of this.clients.entries()) {
+      if (info.token === token && oldWs !== ws) {
+        this.clients.delete(oldWs);
+        try { oldWs.close(); } catch (_) {}
+      }
+    }
+    this.clients.set(ws, { token, name });
+
+    const existing = this.players.find((p) => !p.isBot && p.token === token);
+    if (existing) {
+      existing.connected = true;
+      existing.name = name;
+    } else if (this.status === 'lobby') {
+      // If Seat 2 was a placeholder bot and a real friend joins, replace the bot!
+      const botIdx = this.players.findIndex((p) => p.isBot);
+      if (this.players.length < 2) {
+        this.players.push({ slotId: this.nextSlotId++, token, name, isBot: false, connected: true });
+      } else if (botIdx !== -1) {
+        this.players[botIdx] = { slotId: this.nextSlotId++, token, name, isBot: false, connected: true };
+      }
+    }
+
+    if (this.whitePlayer && this.whitePlayer.token === token) this.whitePlayer.name = name;
+    if (this.blackPlayer && this.blackPlayer.token === token) this.blackPlayer.name = name;
+
+    this.ensureValidHost();
+  }
+
+  removeClient(ws) {
+    const info = this.clients.get(ws);
+    this.clients.delete(ws);
+    this.lastHumanActivity = Date.now();
+    if (!info) return;
+
+    for (const other of this.clients.values()) {
+      if (other.token === info.token) return;
+    }
+
+    const idx = this.players.findIndex((p) => !p.isBot && p.token === info.token);
+    if (idx !== -1) {
+      if (this.status === 'lobby') {
+        this.players.splice(idx, 1);
+      } else {
+        this.players[idx].connected = false;
+      }
+    }
+
+    this.ensureValidHost();
+    this.broadcastRoomState();
+  }
+
+  ensureValidHost() {
+    for (const info of this.clients.values()) {
+      if (info.token === this.hostToken) return;
+    }
+    const first = this.clients.values().next().value;
+    if (first) this.hostToken = first.token;
+  }
+
+  addBot(token, botLevel = 1) {
+    if (token !== this.hostToken || this.status !== 'lobby') return;
+    if (this.players.length >= 2) return;
+    const lvl = Math.max(0, Math.min(CHESS_BOTS.length - 1, parseInt(botLevel, 10) || 1));
+    const prof = CHESS_BOTS[lvl];
+    this.players.push({
+      slotId: this.nextSlotId++,
+      token: null,
+      name: `${prof.shortName} ★${prof.stars}`,
+      isBot: true,
+      botLevel: lvl,
+      connected: true
+    });
+    this.broadcastRoomState();
+  }
+
+  updateSettings(token, patch) {
+    if (token !== this.hostToken || this.status !== 'lobby') return;
+    if (typeof patch.baseSec === 'number' && [0, 180, 300, 600, 900].includes(patch.baseSec)) {
+      this.settings.baseSec = patch.baseSec;
+    }
+    if (typeof patch.incSec === 'number' && [0, 2, 5, 10].includes(patch.incSec)) {
+      this.settings.incSec = patch.incSec;
+    }
+    if (patch.hostColorPref && ['w', 'b', 'random'].includes(patch.hostColorPref)) {
+      this.settings.hostColorPref = patch.hostColorPref;
+    }
+    this.broadcastRoomState();
+  }
+
+  startMatch(token, swapColors = false) {
+    if (!swapColors && token !== this.hostToken) return;
+    this.clearRollTimer();
+
+    if (this.players.length < 2) {
+      this.addBot(this.hostToken, 1);
+    }
+
+    if (swapColors && this.whitePlayer && this.blackPlayer) {
+      const tmp = this.whitePlayer;
+      this.whitePlayer = this.blackPlayer;
+      this.blackPlayer = tmp;
+    } else {
+      const hostSeat = this.players[0];
+      const oppSeat = this.players[1];
+      const pref = this.settings.hostColorPref;
+      const hostIsWhite = pref === 'random' ? (Math.random() < 0.5) : (pref !== 'b');
+      this.whitePlayer = hostIsWhite ? hostSeat : oppSeat;
+      this.blackPlayer = hostIsWhite ? oppSeat : hostSeat;
+    }
+
+    this.chess.reset();
+    this.clocks = { w: this.settings.baseSec, b: this.settings.baseSec };
+    this.drawOfferedBy = null;
+    this.status = 'playing';
+
+    this.broadcast({
+      type: 'chess_started',
+      room: this.serializeRoomState(),
+      game: this.serializeGameState()
+    });
+
+    this.maybeScheduleBotMove();
+  }
+
+  getColorForToken(token) {
+    if (this.whitePlayer && !this.whitePlayer.isBot && this.whitePlayer.token === token) return 'w';
+    if (this.blackPlayer && !this.blackPlayer.isBot && this.blackPlayer.token === token) return 'b';
+    return null;
+  }
+
+  handleChessMove(token, from, to, promotion) {
+    if (this.status !== 'playing') return;
+    const myColor = this.getColorForToken(token);
+    if (!myColor || myColor !== this.chess.turn) return;
+
+    const rec = this.chess.makeMove(Number(from), Number(to), promotion || null);
+    if (!rec) return;
+
+    if (this.settings.baseSec > 0 && this.chess.status === 'playing') {
+      this.clocks[myColor] += this.settings.incSec;
+    }
+    this.drawOfferedBy = null;
+
+    if (this.chess.status !== 'playing') {
+      this.status = 'over';
+    }
+
+    this.broadcast({
+      type: 'chess_state',
+      game: this.serializeGameState()
+    });
+
+    this.maybeScheduleBotMove();
+  }
+
+  maybeScheduleBotMove() {
+    if (this.status !== 'playing' || this.chess.status !== 'playing') return;
+    const activePlayer = this.chess.turn === 'w' ? this.whitePlayer : this.blackPlayer;
+    if (!activePlayer || !activePlayer.isBot) return;
+
+    this.clearRollTimer();
+    this.botTimer = setTimeout(() => {
+      this.botTimer = null;
+      if (this.status !== 'playing' || this.chess.status !== 'playing') return;
+      const move = chooseBestMove(this.chess, activePlayer.botLevel || 1);
+      if (!move) return;
+      const movingColor = this.chess.turn;
+      this.chess.makeMove(move.from, move.to, move.promotion || null);
+      if (this.settings.baseSec > 0 && this.chess.status === 'playing') {
+        this.clocks[movingColor] += this.settings.incSec;
+      }
+      if (this.chess.status !== 'playing') {
+        this.status = 'over';
+      }
+      this.broadcast({
+        type: 'chess_state',
+        game: this.serializeGameState()
+      });
+    }, 320);
+  }
+
+  handleOfferDraw(token) {
+    if (this.status !== 'playing') return;
+    const col = this.getColorForToken(token);
+    if (!col) return;
+    const opp = col === 'w' ? this.blackPlayer : this.whitePlayer;
+    if (opp && opp.isBot) return;
+    this.drawOfferedBy = col;
+    this.broadcast({ type: 'chess_state', game: this.serializeGameState() });
+  }
+
+  handleRespondDraw(token, accept) {
+    if (this.status !== 'playing' || !this.drawOfferedBy) return;
+    const col = this.getColorForToken(token);
+    if (!col || col === this.drawOfferedBy) return;
+    this.drawOfferedBy = null;
+    if (accept) {
+      this.chess.agreeDraw();
+      this.status = 'over';
+    }
+    this.broadcast({ type: 'chess_state', game: this.serializeGameState() });
+  }
+
+  handleResign(token) {
+    if (this.status !== 'playing') return;
+    const col = this.getColorForToken(token);
+    if (!col) return;
+    this.chess.resign(col);
+    this.status = 'over';
+    this.broadcast({ type: 'chess_state', game: this.serializeGameState() });
+  }
+
+  handleRematch(token) {
+    if (this.status !== 'over') return;
+    const col = this.getColorForToken(token);
+    if (!col && token !== this.hostToken) return;
+    this.startMatch(this.hostToken, true);
+  }
+
+  stepSlowTick(dt) {
+    if (this.status !== 'playing' || this.chess.status !== 'playing') return;
+    if (this.settings.baseSec <= 0 || this.chess.moveHistory.length === 0) return;
+
+    const turn = this.chess.turn;
+    this.clocks[turn] = Math.max(0, this.clocks[turn] - dt);
+    if (this.clocks[turn] <= 0) {
+      this.chess.flagTimeout(turn);
+      this.status = 'over';
+      this.broadcast({ type: 'chess_state', game: this.serializeGameState() });
+    }
+  }
+
+  serializeRoomState() {
+    const seatedHumans = this.players.filter((p) => !p.isBot && p.connected).length;
+    return {
+      code: this.code,
+      gameType: 'chess',
+      hostToken: this.hostToken,
+      isPublic: this.isPublic,
+      status: this.status,
+      settings: this.settings,
+      players: this.players,
+      spectatorsCount: Math.max(0, this.clients.size - seatedHumans)
+    };
+  }
+
+  serializeGameState() {
+    const base = this.chess.serialize();
+    base.baseSec = this.settings.baseSec;
+    base.incSec = this.settings.incSec;
+    base.clocks = {
+      w: Math.max(0, Number(this.clocks.w.toFixed(1))),
+      b: Math.max(0, Number(this.clocks.b.toFixed(1)))
+    };
+    base.whitePlayer = this.whitePlayer;
+    base.blackPlayer = this.blackPlayer;
+    base.drawOfferedBy = this.drawOfferedBy;
+    return base;
+  }
+
+  serializeGameForClient(_token) {
+    return this.status !== 'lobby' ? this.serializeGameState() : null;
+  }
+
+  sendTo(ws, payload) {
+    if (ws.readyState === 1) ws.send(JSON.stringify(payload));
+  }
+
+  broadcast(payload) {
+    const raw = JSON.stringify(payload);
+    for (const ws of this.clients.keys()) {
+      if (ws.readyState === 1) ws.send(raw);
+    }
+  }
+
+  broadcastRoomState() {
+    this.broadcast({ type: 'room_state', room: this.serializeRoomState() });
+  }
+}
+
+// ============================================================================
+// 3. DURAK CARD GAME — ANTI-CHEAT MULTIPLAYER ROOM (2 TO 6 PLAYERS & 2x2)
+// ============================================================================
+class OnlineDurakRoom {
+  constructor(code, hostToken, hostName, isPublic = true) {
+    this.gameType = 'durak';
+    this.code = code;
+    this.hostToken = hostToken;
+    this.isPublic = !!isPublic;
+    this.status = 'lobby';
+    this.createdAt = Date.now();
+    this.lastHumanActivity = Date.now();
+
+    this.settings = {
+      variant: 'podkidnoy',
+      deckSize: 36,
+      playerCount: 2,
+      teamMode: false
+    };
+
+    this.clients = new Map(); // ws -> { token, name }
+    this.seats = [];          // up to 6: [{ slotId, token, name, isBot, connected }]
+    this.nextSlotId = 1;
+
+    this.durak = new DurakGame(this.settings);
+    this.botTimer = null;
+  }
+
+  clearRollTimer() {
+    if (this.botTimer) {
+      clearTimeout(this.botTimer);
+      this.botTimer = null;
+    }
+  }
+
+  getConnectedHumanCount() {
+    return this.clients.size;
+  }
+
+  getTotalLobbySlots() {
+    return this.seats.length;
+  }
+
+  getMaxPlayers() {
+    return 6;
+  }
+
+  getHostName() {
+    for (const info of this.clients.values()) {
+      if (info.token === this.hostToken) return info.name;
+    }
+    return this.seats[0] ? this.seats[0].name : 'Игрок';
+  }
+
+  getPublicRoomSummary() {
+    const vName = this.settings.variant === 'perevodnoy' ? 'Переводной' : 'Подкидной';
+    const tName = this.settings.teamMode ? ' • 2×2' : '';
+    return {
+      code: this.code,
+      gameType: 'durak',
+      hostName: this.getHostName(),
+      players: this.seats.length,
+      maxPlayers: Math.max(this.seats.length, this.settings.playerCount || 6),
+      summary: `${vName} • ${this.settings.deckSize} карт${tName}`
+    };
+  }
+
+  hasReconnectToken(token) {
+    return this.seats.some((s) => !s.isBot && s.token === token);
+  }
+
+  addOrReconnectClient(ws, token, rawName) {
+    const name = cleanText(rawName, 16) || 'Игрок';
+    this.lastHumanActivity = Date.now();
+
+    for (const [oldWs, info] of this.clients.entries()) {
+      if (info.token === token && oldWs !== ws) {
+        this.clients.delete(oldWs);
+        try { oldWs.close(); } catch (_) {}
+      }
+    }
+    this.clients.set(ws, { token, name });
+
+    const existing = this.seats.find((s) => !s.isBot && s.token === token);
+    if (existing) {
+      existing.connected = true;
+      existing.name = name;
+      if (this.durak && this.durak.players) {
+        const dp = this.durak.players.find((p) => p.token === token);
+        if (dp) {
+          dp.connected = true;
+          dp.name = name;
+        }
+      }
+    } else if (this.status === 'lobby' && this.seats.length < 6) {
+      this.seats.push({
+        slotId: this.nextSlotId++,
+        token,
+        name,
+        isBot: false,
+        connected: true
+      });
+    }
+
+    this.ensureValidHost();
+  }
+
+  removeClient(ws) {
+    const info = this.clients.get(ws);
+    this.clients.delete(ws);
+    this.lastHumanActivity = Date.now();
+    if (!info) return;
+
+    for (const other of this.clients.values()) {
+      if (other.token === info.token) return;
+    }
+
+    const idx = this.seats.findIndex((s) => !s.isBot && s.token === info.token);
+    if (idx !== -1) {
+      if (this.status === 'lobby') {
+        this.seats.splice(idx, 1);
+      } else {
+        this.seats[idx].connected = false;
+      }
+    }
+
+    this.ensureValidHost();
+    this.broadcastRoomState();
+  }
+
+  ensureValidHost() {
+    for (const info of this.clients.values()) {
+      if (info.token === this.hostToken) return;
+    }
+    const first = this.clients.values().next().value;
+    if (first) this.hostToken = first.token;
+  }
+
+  addBot(token) {
+    if (token !== this.hostToken || this.status !== 'lobby') return;
+    if (this.seats.length >= 6) return;
+    const bName = DURAK_BOT_NAMES[this.seats.length % DURAK_BOT_NAMES.length];
+    this.seats.push({
+      slotId: this.nextSlotId++,
+      token: null,
+      name: bName,
+      isBot: true,
+      connected: true
+    });
+    this.broadcastRoomState();
+  }
+
+  removeLobbySlot(token, slotId) {
+    if (token !== this.hostToken || this.status !== 'lobby') return;
+    const idx = this.seats.findIndex((s) => s.slotId === slotId);
+    if (idx !== -1) {
+      if (!this.seats[idx].isBot && this.seats[idx].token === this.hostToken) return;
+      this.seats.splice(idx, 1);
+      this.broadcastRoomState();
+    }
+  }
+
+  updateSettings(token, patch) {
+    if (token !== this.hostToken || this.status !== 'lobby') return;
+    if (patch.variant && ['podkidnoy', 'perevodnoy'].includes(patch.variant)) {
+      this.settings.variant = patch.variant;
+    }
+    if (patch.deckSize && [36, 52].includes(Number(patch.deckSize))) {
+      this.settings.deckSize = Number(patch.deckSize);
+    }
+    if (patch.playerCount !== undefined) {
+      this.settings.playerCount = Math.max(2, Math.min(6, parseInt(patch.playerCount, 10) || 2));
+    }
+    if (patch.teamMode !== undefined) {
+      this.settings.teamMode = !!patch.teamMode;
+      if (this.settings.teamMode) this.settings.playerCount = 4;
+    }
+    this.broadcastRoomState();
+  }
+
+  startMatch(token) {
+    if (token !== this.hostToken && this.status === 'lobby') return;
+    this.clearRollTimer();
+
+    const targetCount = this.settings.teamMode
+      ? 4
+      : Math.max(2, Math.min(6, Math.max(this.seats.length, this.settings.playerCount || 2)));
+
+    while (this.seats.length < targetCount) {
+      const bName = DURAK_BOT_NAMES[this.seats.length % DURAK_BOT_NAMES.length];
+      this.seats.push({
+        slotId: this.nextSlotId++,
+        token: null,
+        name: bName,
+        isBot: true,
+        connected: true
+      });
+    }
+
+    const activeSeats = this.seats.slice(0, targetCount);
+    this.durak.configure(this.settings);
+    this.durak.startRound(activeSeats);
+    this.status = 'playing';
+
+    this.broadcastPersonalizedState('durak_started');
+    this.maybeScheduleDurakBot();
+  }
+
+  findSeatIdxByToken(token) {
+    if (!this.durak || !this.durak.players) return -1;
+    return this.durak.players.findIndex((p) => !p.isBot && p.token === token);
+  }
+
+  handleDurakAction(ws, token, msg) {
+    if (this.status !== 'playing' || this.durak.status !== 'playing') return;
+    const seatIdx = this.findSeatIdxByToken(token);
+    if (seatIdx === -1) return;
+
+    let res = { ok: false, error: 'Неизвестное действие' };
+    if (msg.action === 'attack') res = this.durak.playAttack(seatIdx, msg.cardId);
+    else if (msg.action === 'defend') res = this.durak.playDefense(seatIdx, msg.cardId, msg.pairIdx);
+    else if (msg.action === 'transfer') res = this.durak.playTransfer(seatIdx, msg.cardId);
+    else if (msg.action === 'take') res = this.durak.declareTake(seatIdx);
+    else if (msg.action === 'pass') res = this.durak.passOrBito(seatIdx);
+
+    if (!res.ok) {
+      this.sendTo(ws, { type: 'error_msg', message: res.error || 'Недопустимый ход' });
+      return;
+    }
+
+    if (this.durak.status === 'over') {
+      this.status = 'over';
+    }
+
+    this.broadcastPersonalizedState('durak_state');
+    this.maybeScheduleDurakBot();
+  }
+
+  maybeScheduleDurakBot() {
+    if (this.status !== 'playing' || this.durak.status !== 'playing') return;
+    const nextAct = chooseBotAction(this.durak);
+    if (!nextAct) return;
+
+    this.clearRollTimer();
+    this.botTimer = setTimeout(() => {
+      this.botTimer = null;
+      if (this.status !== 'playing' || this.durak.status !== 'playing') return;
+      const act = chooseBotAction(this.durak);
+      if (!act) return;
+
+      if (act.type === 'attack') this.durak.playAttack(act.seatIdx, act.cardId);
+      else if (act.type === 'defend') this.durak.playDefense(act.seatIdx, act.cardId, act.pairIdx);
+      else if (act.type === 'transfer') this.durak.playTransfer(act.seatIdx, act.cardId);
+      else if (act.type === 'take') this.durak.declareTake(act.seatIdx);
+      else if (act.type === 'pass') this.durak.passOrBito(act.seatIdx);
+
+      if (this.durak.status === 'over') {
+        this.status = 'over';
+      }
+
+      this.broadcastPersonalizedState('durak_state');
+      this.maybeScheduleDurakBot();
+    }, 600);
+  }
+
+  stepSlowTick(_dt) {
+    // Durak uses event-driven timers (`maybeScheduleDurakBot`), 0 idle CPU!
+  }
+
+  serializeRoomState() {
+    return {
+      code: this.code,
+      gameType: 'durak',
+      hostToken: this.hostToken,
+      isPublic: this.isPublic,
+      status: this.status,
+      settings: this.settings,
+      seats: this.seats
+    };
+  }
+
+  serializeGameForClient(token) {
+    if (this.status === 'lobby') return null;
+    const seatIdx = this.findSeatIdxByToken(token);
+    return this.durak.serializeForSeat(seatIdx);
+  }
+
+  broadcastPersonalizedState(eventType) {
+    const roomSnap = eventType === 'durak_started' ? this.serializeRoomState() : undefined;
+    for (const [ws, info] of this.clients.entries()) {
+      if (ws.readyState !== 1) continue;
+      const seatIdx = this.findSeatIdxByToken(info.token);
+      ws.send(JSON.stringify({
+        type: eventType,
+        room: roomSnap,
+        game: this.durak.serializeForSeat(seatIdx)
+      }));
+    }
+  }
+
+  sendTo(ws, payload) {
+    if (ws.readyState === 1) ws.send(JSON.stringify(payload));
+  }
+
+  broadcast(payload) {
+    const raw = JSON.stringify(payload);
+    for (const ws of this.clients.keys()) {
+      if (ws.readyState === 1) ws.send(raw);
+    }
+  }
+
+  broadcastRoomState() {
+    this.broadcast({ type: 'room_state', room: this.serializeRoomState() });
+  }
+}
+
+// ============================================================================
+// HTTP SERVER + MULTI-GAME ROOM DISCOVERY API
+// ============================================================================
 const server = http.createServer((req, res) => {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname;
 
   if (pathname === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ status: 'ok', mode: 'lockstep-v2', rooms: rooms.size, uptime: Math.round(process.uptime()) }));
+    res.end(JSON.stringify({
+      status: 'ok',
+      portal: 'Grand Game Club v4',
+      games: ['billiards', 'chess', 'durak'],
+      rooms: rooms.size,
+      uptime: Math.round(process.uptime())
+    }));
+    return;
+  }
+
+  if (pathname === '/api/room-info') {
+    const code = cleanText(parsedUrl.searchParams.get('code'), 10).toUpperCase();
+    const room = rooms.get(code);
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*'
+    });
+    if (!room) {
+      res.end(JSON.stringify({ found: false }));
+    } else {
+      res.end(JSON.stringify({
+        found: true,
+        code: room.code,
+        gameType: room.gameType,
+        status: room.status
+      }));
+    }
     return;
   }
 
@@ -1166,19 +1894,7 @@ const server = http.createServer((req, res) => {
     const list = [];
     for (const room of rooms.values()) {
       if (room.isPublic && room.status === 'lobby' && room.getConnectedHumanCount() > 0) {
-        let hostName = 'Игрок';
-        for (const info of room.clients.values()) {
-          if (info.token === room.hostToken) hostName = info.name;
-        }
-        list.push({
-          code: room.code,
-          hostName,
-          mode: room.settings.mode,
-          pocketSize: room.settings.pocketSize,
-          teamCount: room.settings.teamCount,
-          players: room.getTotalLobbySlots(),
-          maxPlayers: 8
-        });
+        list.push(room.getPublicRoomSummary());
       }
     }
     res.writeHead(200, {
@@ -1215,7 +1931,9 @@ const server = http.createServer((req, res) => {
   });
 });
 
-// ===================== WEBSOCKET SERVER (perMessageDeflate: false FOR MINIMAL CPU/RAM!) =====================
+// ============================================================================
+// WEBSOCKET SERVER (`/ws`, perMessageDeflate: false FOR MINIMAL CPU/RAM)
+// ============================================================================
 const wss = new WebSocketServer({
   server,
   path: '/ws',
@@ -1249,19 +1967,9 @@ wss.on('connection', (ws) => {
       const list = [];
       for (const r of rooms.values()) {
         if (r.isPublic && r.status === 'lobby' && r.getConnectedHumanCount() > 0) {
-          let hostName = 'Игрок';
-          for (const info of r.clients.values()) {
-            if (info.token === r.hostToken) hostName = info.name;
+          if (!msg.gameType || r.gameType === msg.gameType) {
+            list.push(r.getPublicRoomSummary());
           }
-          list.push({
-            code: r.code,
-            hostName,
-            mode: r.settings.mode,
-            pocketSize: r.settings.pocketSize,
-            teamCount: r.settings.teamCount,
-            players: r.getTotalLobbySlots(),
-            maxPlayers: 8
-          });
         }
       }
       if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'rooms_list', rooms: list }));
@@ -1274,12 +1982,23 @@ wss.on('connection', (ws) => {
       const token = cleanText(msg.token, 48) || crypto.randomBytes(12).toString('hex');
       const name = cleanText(msg.name, 16) || 'Игрок 1';
       const code = generateRoomCode();
-      const room = new OnlinePoolRoom(code, token, name, msg.isPublic !== false);
-      if (msg.mode || msg.pocketSize) {
-        room.updateSettings(token, { mode: msg.mode, pocketSize: msg.pocketSize });
-      }
-      rooms.set(code, room);
+      const gType = ['billiards', 'chess', 'durak'].includes(msg.gameType) ? msg.gameType : 'billiards';
 
+      let room;
+      if (gType === 'chess') {
+        room = new OnlineChessRoom(code, token, name, msg.isPublic !== false);
+        if (msg.settings) room.updateSettings(token, msg.settings);
+      } else if (gType === 'durak') {
+        room = new OnlineDurakRoom(code, token, name, msg.isPublic !== false);
+        if (msg.settings) room.updateSettings(token, msg.settings);
+      } else {
+        room = new OnlinePoolRoom(code, token, name, msg.isPublic !== false);
+        if (msg.mode || msg.pocketSize) {
+          room.updateSettings(token, { mode: msg.mode, pocketSize: msg.pocketSize });
+        }
+      }
+
+      rooms.set(code, room);
       ws.currentRoom = room;
       ws.playerToken = token;
       room.addOrReconnectClient(ws, token, name);
@@ -1305,11 +2024,11 @@ wss.on('connection', (ws) => {
 
       const token = cleanText(msg.token, 48) || crypto.randomBytes(12).toString('hex');
       const name = cleanText(msg.name, 16) || 'Игрок';
-      const isReconnect = !!(room.findLobbySlotByToken(token) || room.findMatchMemberByToken(token));
+      const isReconnect = room.hasReconnectToken(token);
 
-      if (!isReconnect && room.status === 'lobby' && room.getTotalLobbySlots() >= 8) {
+      if (!isReconnect && room.status === 'lobby' && room.getTotalLobbySlots() >= room.getMaxPlayers()) {
         if (ws.readyState === 1) {
-          ws.send(JSON.stringify({ type: 'error_msg', message: 'В комнате уже максимум 8 участников!' }));
+          ws.send(JSON.stringify({ type: 'error_msg', message: 'За этим столом уже нет свободных мест!' }));
         }
         return;
       }
@@ -1326,14 +2045,14 @@ wss.on('connection', (ws) => {
         type: 'room_joined',
         token,
         room: room.serializeRoomState(),
-        game: room.status !== 'lobby' ? room.serializeGameState(null) : null
+        game: room.serializeGameForClient(token)
       });
 
       room.broadcastRoomState();
       room.broadcast({
         type: 'chat_msg',
         system: true,
-        text: isReconnect ? `🔄 ${name} вернулся в игру` : `👋 ${name} вошёл в комнату`
+        text: isReconnect ? `🔄 ${name} вернулся за стол` : `👋 ${name} вошёл в комнату`
       });
       return;
     }
@@ -1348,33 +2067,61 @@ wss.on('connection', (ws) => {
         ws.currentRoom = null;
         if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'left_room' }));
         break;
-      case 'switch_team':
-        room.switchClientTeam(token, msg.teamIdx);
-        break;
-      case 'add_bot':
-        room.addBotToTeam(token, msg.teamIdx, msg.botIndex);
-        break;
-      case 'remove_slot':
-        room.removeLobbySlot(token, msg.slotId);
-        break;
       case 'update_settings':
         room.updateSettings(token, msg.settings || {});
         break;
       case 'start_match':
         room.startMatch(token);
         break;
+      case 'add_bot':
+        if (room.gameType === 'billiards') room.addBotToTeam(token, msg.teamIdx, msg.botIndex);
+        else if (room.gameType === 'chess') room.addBot(token, msg.botLevel);
+        else if (room.gameType === 'durak') room.addBot(token);
+        break;
+      case 'remove_slot':
+        if (room.removeLobbySlot) room.removeLobbySlot(token, msg.slotId);
+        break;
+
+      // Billiards-specific messages
+      case 'switch_team':
+        if (room.gameType === 'billiards') room.switchClientTeam(token, msg.teamIdx);
+        break;
       case 'return_to_lobby':
-        room.returnToLobby(token);
+        if (room.gameType === 'billiards') room.returnToLobby(token);
         break;
       case 'aim_sync':
-        room.handleAimSync(ws, token, msg);
+        if (room.gameType === 'billiards') room.handleAimSync(ws, token, msg);
         break;
       case 'place_cue':
-        room.handlePlaceCue(token, msg.x, msg.y);
+        if (room.gameType === 'billiards') room.handlePlaceCue(token, msg.x, msg.y);
         break;
       case 'shoot':
-        room.handlePlayerShoot(token, msg);
+        if (room.gameType === 'billiards') room.handlePlayerShoot(token, msg);
         break;
+
+      // Chess-specific messages
+      case 'chess_move':
+        if (room.gameType === 'chess') room.handleChessMove(token, msg.from, msg.to, msg.promotion);
+        break;
+      case 'chess_offer_draw':
+        if (room.gameType === 'chess') room.handleOfferDraw(token);
+        break;
+      case 'chess_respond_draw':
+        if (room.gameType === 'chess') room.handleRespondDraw(token, !!msg.accept);
+        break;
+      case 'chess_resign':
+        if (room.gameType === 'chess') room.handleResign(token);
+        break;
+      case 'chess_rematch':
+        if (room.gameType === 'chess') room.handleRematch(token);
+        break;
+
+      // Durak-specific messages
+      case 'durak_action':
+        if (room.gameType === 'durak') room.handleDurakAction(ws, token, msg);
+        break;
+
+      // Shared room chat across all 3 games
       case 'chat': {
         const sender = room.clients.get(ws);
         const text = cleanText(msg.text, 120);
@@ -1398,7 +2145,7 @@ wss.on('connection', (ws) => {
   });
 });
 
-// Ultra-light 15Hz loop ONLY for AI bot cue aiming & turn countdowns (0 CPU during ball rolls!)
+// Ultra-light 15Hz loop for Billiards bot aiming & Chess clocks
 let lastSlowTick = Date.now();
 setInterval(() => {
   const now = Date.now();
@@ -1406,7 +2153,7 @@ setInterval(() => {
   lastSlowTick = now;
 
   for (const room of rooms.values()) {
-    if (room.status === 'playing' && room.phase !== 'rolling') {
+    if (room.status === 'playing') {
       room.stepSlowTick(dt);
     }
   }
@@ -1433,5 +2180,5 @@ setInterval(() => {
 }, 25000);
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`🎱 Billiards 3D Lockstep Server v2 running on http://0.0.0.0:${PORT}`);
+  console.log(`🏆 Grand Game Club Server v4 (Бильярд 3D • Шахматы • Дурак) running on http://0.0.0.0:${PORT}`);
 });

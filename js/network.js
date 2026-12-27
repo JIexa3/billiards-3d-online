@@ -84,18 +84,35 @@
       return 'ws://localhost:3000/ws';
     }
 
-    buildInviteLink(roomCode) {
-      if (this.isHostedHttp() && !this.customServerUrl) {
-        return `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomCode)}`;
-      }
+    resolveHttpBaseUrl() {
       if (this.customServerUrl) {
         let base = this.customServerUrl.trim().replace(/\/ws$/, '').replace(/\/+$/, '');
         if (base.startsWith('wss://')) base = 'https://' + base.slice(6);
         else if (base.startsWith('ws://')) base = 'http://' + base.slice(5);
         else if (!base.startsWith('http')) base = 'https://' + base;
-        return `${base}/?room=${encodeURIComponent(roomCode)}`;
+        return base;
       }
-      return `?room=${encodeURIComponent(roomCode)}`;
+      if (this.isHostedHttp()) {
+        return window.location.origin;
+      }
+      return 'http://localhost:3000';
+    }
+
+    buildInviteLink(roomCode, explicitPage) {
+      const currentFile = explicitPage || (
+        window.location.pathname && window.location.pathname !== '/'
+          ? window.location.pathname
+          : '/'
+      );
+      if (this.isHostedHttp() && !this.customServerUrl) {
+        return `${window.location.origin}${currentFile}?room=${encodeURIComponent(roomCode)}`;
+      }
+      if (this.customServerUrl) {
+        const base = this.resolveHttpBaseUrl();
+        const page = currentFile.startsWith('/') ? currentFile : '/' + currentFile;
+        return `${base}${page}?room=${encodeURIComponent(roomCode)}`;
+      }
+      return `${currentFile}?room=${encodeURIComponent(roomCode)}`;
     }
 
     on(event, fn) {

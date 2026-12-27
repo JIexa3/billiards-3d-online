@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Шахматы Онлайн & ИИ — Grand Game Club</title>
+  <link rel="stylesheet" href="css/chess.css?v=4" />
+</head>
+<body class="theme-wood">
+  <!-- Top App Bar -->
+  <header class="chess-topbar">
+    <div class="topbar-left">
+      <a href="index.html" class="nav-pill">🏠 Все игры</a>
+      <button id="openChessMenuBtn" type="button" class="nav-pill accent-pill">⚙ Новая партия / Лобби</button>
+    </div>
+
+    <div class="topbar-center">
+      <span id="chessModeBadge" class="mode-badge">♟️ Шахматы ФИДЕ</span>
+      <span id="chessRoomBadge" class="room-badge hidden">КОД: <strong id="hudRoomCode">-----</strong> <button id="hudCopyLinkBtn" type="button">📋</button></span>
+    </div>
+
+    <div class="topbar-right">
+      <button id="flipBoardBtn" type="button" class="icon-btn" title="Перевернуть доску">🔄</button>
+      <button id="cycleThemeBtn" type="button" class="icon-btn" title="Сменить стиль доски">🎨</button>
+      <button id="toggleSoundBtn" type="button" class="icon-btn" title="Звук">🔊</button>
+      <button id="mobileChatBtn" type="button" class="icon-btn mobile-only hidden" title="Чат">💬</button>
+    </div>
+  </header>
+
+  <!-- Main Workspace: Board + Sidebar -->
+  <main class="chess-stage">
+    <!-- Left / Center Board Column -->
+    <section class="board-column">
+      <!-- Top Opponent Bar -->
+      <div id="topPlayerBar" class="player-bar">
+        <div class="p-info">
+          <div id="topAvatar" class="p-avatar black-av">♚</div>
+          <div>
+            <div class="p-name-row">
+              <span id="topPlayerName" class="p-name">Соперник</span>
+              <span id="topTurnDot" class="turn-indicator hidden">Ход</span>
+            </div>
+            <div id="topCapturedRow" class="captured-strip"></div>
+          </div>
+        </div>
+        <div id="topClock" class="chess-clock">10:00</div>
+      </div>
+
+      <!-- Responsive Square Board Container -->
+      <div class="board-frame">
+        <div id="chessBoard" class="chess-board"></div>
+
+        <!-- Pawn Promotion Picker Modal inside Board -->
+        <div id="promotionModal" class="promo-overlay hidden">
+          <div class="promo-card">
+            <div class="promo-title">Выберите фигуру превращения:</div>
+            <div id="promotionChoices" class="promo-choices"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Local Player Bar -->
+      <div id="bottomPlayerBar" class="player-bar">
+        <div class="p-info">
+          <div id="bottomAvatar" class="p-avatar white-av">♔</div>
+          <div>
+            <div class="p-name-row">
+              <span id="bottomPlayerName" class="p-name">Вы</span>
+              <span id="bottomTurnDot" class="turn-indicator">Ваш ход</span>
+            </div>
+            <div id="bottomCapturedRow" class="captured-strip"></div>
+          </div>
+        </div>
+        <div id="bottomClock" class="chess-clock">10:00</div>
+      </div>
+    </section>
+
+    <!-- Right Info, Move History, Action Buttons & Online Chat Panel -->
+    <aside class="side-panel">
+      <div id="statusBanner" class="status-banner">Белые начинают партию</div>
+
+      <!-- Draw Offer Incoming Prompt -->
+      <div id="drawOfferBanner" class="draw-offer-box hidden">
+        <span>🤝 Соперник предлагает ничью!</span>
+        <div class="draw-offer-btns">
+          <button id="acceptDrawBtn" type="button" class="btn-mini btn-green">Принять</button>
+          <button id="declineDrawBtn" type="button" class="btn-mini btn-red">Отклонить</button>
+        </div>
+      </div>
+
+      <!-- Move History Table -->
+      <div class="moves-card">
+        <div class="card-subhead">
+          <span>📜 История ходов</span>
+          <span id="moveCountLabel">Ход 1</span>
+        </div>
+        <div id="movesList" class="moves-list"></div>
+      </div>
+
+      <!-- Match Controls -->
+      <div class="match-actions">
+        <button id="undoMoveBtn" type="button" class="act-btn">↩ Отменить ход</button>
+        <button id="offerDrawBtn" type="button" class="act-btn hidden">🤝 Ничья</button>
+        <button id="resignBtn" type="button" class="act-btn danger">🏳 Сдаться</button>
+        <button id="rematchChessBtn" type="button" class="act-btn primary hidden">🔄 Реванш</button>
+      </div>
+
+      <!-- Online Chat Panel -->
+      <div id="chessChatBox" class="chat-card hidden">
+        <div class="card-subhead">
+          <span>💬 Чат партии</span>
+          <span id="spectatorsLabel"></span>
+        </div>
+        <div id="chessChatMessages" class="chat-messages"></div>
+        <div class="quick-emojis">
+          <button type="button" data-emoji="👏 Хороший ход!">👏</button>
+          <button type="button" data-emoji="🔥 Сильно!">🔥</button>
+          <button type="button" data-emoji="🤔 Задумался...">🤔</button>
+          <button type="button" data-emoji="😎 Красивая комбинация!">😎</button>
+          <button type="button" data-emoji="🤝 Спасибо за игру!">🤝</button>
+        </div>
+        <form id="chessChatForm" class="chat-form">
+          <input id="chessChatInput" type="text" maxlength="110" placeholder="Написать сообщение..." />
+          <button type="submit">➤</button>
+        </form>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Toast notification -->
+  <div id="chessToast" class="chess-toast hidden"></div>
+
+  <!-- Setup / Online Lobby Overlay Modal -->
+  <section id="chessMenuOverlay" class="modal-overlay">
+    <div class="setup-modal">
+      <div class="modal-top">
+        <a href="index.html" class="nav-pill">🏠 Все игры клуба</a>
+        <button id="closeMenuModalBtn" type="button" class="close-x hidden">✕ К доске</button>
+      </div>
+
+      <div class="modal-title-block">
+        <h1>♟️ ШАХМАТЫ ONLINE &amp; ИИ</h1>
+        <p>Полные правила ФИДЕ: рокировка, взятие на проходе, часы Блиц/Рапид, 4 уровня ИИ и игра с друзьями по ссылке</p>
+      </div>
+
+      <!-- Mode Tabs -->
+      <div class="mode-tabs">
+        <button type="button" class="mode-tab active" data-chess-mode="bot">🤖 С ИИ-ботом</button>
+        <button type="button" class="mode-tab" data-chess-mode="online">🌐 Онлайн с другом</button>
+        <button type="button" class="mode-tab" data-chess-mode="local">👥 Вдвоём на экране</button>
+      </div>
+
+      <!-- Time Control & Color Selection -->
+      <div class="setup-grid">
+        <div class="setup-group">
+          <span class="g-label">Контроль времени:</span>
+          <div class="chip-row" id="timeControlChips">
+            <button type="button" class="c-chip" data-tc="180+2">⚡ 3+2 Блиц</button>
+            <button type="button" class="c-chip" data-tc="300+0">🔥 5+0 Блиц</button>
+            <button type="button" class="c-chip active" data-tc="600+0">⏱ 10+0 Рапид</button>
+            <button type="button" class="c-chip" data-tc="0+0">∞ Без часов</button>
+          </div>
+        </div>
+
+        <div class="setup-group" id="colorChoiceGroup">
+          <span class="g-label">Ваш цвет фигур:</span>
+          <div class="chip-row" id="colorChips">
+            <button type="button" class="c-chip active" data-color="w">♔ Белые</button>
+            <button type="button" class="c-chip" data-color="random">🎲 Случайно</button>
+            <button type="button" class="c-chip" data-color="b">♚ Чёрные</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- BOT DIFFICULTY SECTION -->
+      <div id="botSetupPanel" class="sub-panel">
+        <span class="g-label">Выберите уровень шахматного ИИ:</span>
+        <div id="chessBotsGrid" class="bots-cards"></div>
+        <button id="startBotChessBtn" type="button" class="big-start-btn">▶ Начать партию с ИИ</button>
+      </div>
+
+      <!-- LOCAL 2-PLAYER SECTION -->
+      <div id="localSetupPanel" class="sub-panel hidden">
+        <div class="local-names-row">
+          <div class="inp-col">
+            <label>Игрок за Белых:</label>
+            <input id="localWhiteName" type="text" maxlength="16" value="Белые" />
+          </div>
+          <div class="inp-col">
+            <label>Игрок за Чёрных:</label>
+            <input id="localBlackName" type="text" maxlength="16" value="Чёрные" />
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input id="autoFlipCheck" type="checkbox" />
+          <span>Автоматически поворачивать доску после каждого хода</span>
+        </label>
+        <button id="startLocalChessBtn" type="button" class="big-start-btn">▶ Начать партию вдвоём</button>
+      </div>
+
+      <!-- ONLINE MULTIPLAYER SECTION -->
+      <div id="onlineSetupPanel" class="sub-panel hidden">
+        <div id="chessOnlineEntry">
+          <div class="online-bar">
+            <div class="inp-inline">
+              <label for="chessNickInput">Ник:</label>
+              <input id="chessNickInput" type="text" maxlength="16" placeholder="Ваше имя" />
+            </div>
+            <button id="createChessRoomBtn" type="button" class="c-chip active action-chip">➕ Создать стол</button>
+            <div class="join-inline">
+              <input id="chessJoinCodeInput" type="text" maxlength="6" placeholder="КОД" />
+              <button id="joinChessRoomBtn" type="button" class="c-chip active action-chip">Войти</button>
+            </div>
+          </div>
+
+          <div class="open-rooms-head">
+            <span id="chessNetStatus">Открытые шахматные столы:</span>
+            <button id="refreshChessRoomsBtn" type="button" class="c-chip">🔄 Обновить</button>
+          </div>
+          <div id="chessPublicRooms" class="open-rooms-box">
+            <div class="empty-note">Создайте комнату и отправьте ссылку другу!</div>
+          </div>
+        </div>
+
+        <!-- Inside Chess Waiting Room -->
+        <div id="chessWaitingRoom" class="waiting-room hidden">
+          <div class="waiting-header">
+            <div>
+              <span>Комната:</span>
+              <strong id="waitRoomCode" class="code-highlight">-----</strong>
+            </div>
+            <div class="waiting-btns">
+              <button id="copyChessInviteBtn" type="button" class="c-chip active">📋 Скопировать ссылку</button>
+              <button id="leaveChessRoomBtn" type="button" class="c-chip danger-chip">Выйти</button>
+            </div>
+          </div>
+
+          <div id="chessSeatsBox" class="seats-box"></div>
+          <button id="hostStartChessBtn" type="button" class="big-start-btn">♟️ Начать онлайн-партию</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Game Over Modal -->
+  <section id="chessOverModal" class="modal-overlay hidden">
+    <div class="over-dialog">
+      <div id="chessOverIcon" class="over-icon">🏆</div>
+      <h2 id="chessOverTitle">Шах и мат!</h2>
+      <p id="chessOverReason">Победа Белых</p>
+      <div class="over-btns">
+        <button id="modalRematchBtn" type="button" class="big-start-btn">🔄 Сыграть реванш</button>
+        <button id="modalSetupBtn" type="button" class="sec-modal-btn">⚙ Настройки / Другой режим</button>
+        <a href="index.html" class="sec-modal-btn" style="text-decoration:none;text-align:center">🏠 Все игры клуба</a>
+      </div>
+    </div>
+  </section>
+
+  <script src="js/network.js?v=4"></script>
+  <script src="js/chess-engine.js?v=4"></script>
+  <script src="js/chess-app.js?v=4"></script>
+</body>
+</html>

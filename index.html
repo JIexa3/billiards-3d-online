@@ -2,304 +2,246 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>Бильярд 3D Онлайн — ПК и Смартфоны (до 8 Игроков)</title>
-  <link rel="stylesheet" href="css/style.css?v=3" />
+  <title>Grand Game Club Online — Бильярд 3D, Шахматы, Дурак</title>
+  <link rel="stylesheet" href="css/hub.css?v=4" />
 </head>
 <body>
-  <!-- Hardware-Accelerated WebGL 3D Scene Canvas -->
-  <canvas id="glCanvas"></canvas>
-  <!-- Synchronized 2D Aiming Laser, Ghost Ball & Touch/Mouse Surface -->
-  <canvas id="hudCanvas" tabindex="-1"></canvas>
+  <div class="bg-orb orb-1"></div>
+  <div class="bg-orb orb-2"></div>
+  <div class="bg-orb orb-3"></div>
 
-  <!-- In-Game HUD -->
-  <div id="gameHUD" class="game-hud hidden">
-    <!-- Top Multi-Team Scoreboard & Adaptive Controls -->
-    <header class="top-bar">
-      <div id="teamsScoreboard" class="scoreboard"></div>
+  <div class="hub-shell">
+    <!-- Top Club Bar -->
+    <header class="hub-topbar">
+      <div class="brand-box">
+        <div class="brand-emblem">🏆</div>
+        <div>
+          <span class="brand-kicker">ОНЛАЙН КЛУБ НА ПК И СМАРТФОНАХ</span>
+          <h1 class="brand-title">GRAND GAME CLUB</h1>
+        </div>
+      </div>
 
-      <div class="top-actions">
-        <button id="cursorLockHudBtn" type="button" class="hud-btn desktop-only active-cam" title="Фиксация курсора на игровом мониторе (клавиша L)">🔒 Захват (L)</button>
-        <button id="fullscreenHudBtn" type="button" class="hud-btn icon-only desktop-only" title="Полный экран (клавиша F)">⛶</button>
-        <button id="fineAimHudBtn" type="button" class="hud-btn" title="Снайперский точный прицел (на ПК также Shift)">🎯 Точно</button>
-        <button id="mobileSpinToggleBtn" type="button" class="hud-btn mobile-only" title="Винт битка">🌀 Винт</button>
-        <button id="mobileChatToggleBtn" type="button" class="hud-btn mobile-only hidden" title="Открыть чат">💬</button>
-        <button id="camToggleBtn" type="button" class="hud-btn" title="Вид сверху 2D / 3D (клавиша V)">📷 2D</button>
-        <button id="soundToggleBtn" type="button" class="hud-btn icon-only" title="Звук (клавиша M)">🔊</button>
-        <button id="pauseBtn" type="button" class="hud-btn icon-only" title="Меню / Пауза (Esc)">⏸</button>
+      <div class="profile-join-bar">
+        <div class="hub-field">
+          <label for="hubNickInput">Ваш ник:</label>
+          <input id="hubNickInput" type="text" maxlength="16" placeholder="Игрок" />
+        </div>
+
+        <form id="quickJoinForm" class="quick-join-form">
+          <input id="quickRoomCodeInput" type="text" maxlength="6" placeholder="КОД КОМНАТЫ" autocomplete="off" />
+          <button type="submit" class="btn-accent">Войти →</button>
+        </form>
+
+        <button id="hubServerBtn" type="button" class="btn-icon" title="Настройки сервера и пинг">
+          <span id="serverStatusDot" class="status-dot"></span>
+          <span id="serverPingText">Сервер</span>
+        </button>
       </div>
     </header>
 
-    <!-- Multi-Monitor Cursor Lock Prompt Pill (shown on PC whenever cursor isn't locked yet) -->
-    <button id="pointerLockPrompt" type="button" class="lock-prompt-pill hidden">
-      🔒 Нажмите здесь или по столу, чтобы курсор не уходил на 2-й монитор (Esc — освободить)
-    </button>
-
-    <!-- Floating Mobile / Touch Ball-in-Hand Confirmation Button -->
-    <button id="confirmCuePlaceBtn" type="button" class="confirm-place-btn hidden">
-      ✅ Поставить биток сюда
-    </button>
-
-    <!-- Left Ergonomic Cue Power Slider (Thumb shoot bar on phones + PC!) -->
-    <aside id="powerPanelBox" class="power-panel" title="Потяните ползунок вниз и отпустите для удара кием">
-      <div class="power-title">УДАР</div>
-      <div id="powerTrack" class="power-track">
-        <div id="powerFill" class="power-fill"></div>
-        <div id="powerHandle" class="power-handle"></div>
+    <!-- Collapsible Custom Server Row -->
+    <section id="hubServerDrawer" class="server-drawer hidden">
+      <div class="server-drawer-inner">
+        <label for="hubServerUrlInput">URL игрового сервера (пусто = текущий сервер):</label>
+        <input id="hubServerUrlInput" type="text" placeholder="Авто (или https://your-server.up.railway.app)" />
+        <button id="saveServerUrlBtn" type="button" class="btn-secondary">Сохранить</button>
       </div>
-      <div id="powerLabel" class="power-val">0%</div>
-    </aside>
+    </section>
 
-    <!-- Bottom-Right Cue-Ball Spin / English Widget (Drawer on mobile, docked on PC) -->
-    <aside id="spinPanelBox" class="spin-panel">
-      <div class="spin-header">
-        <span>ВИНТ БИТКА</span>
-        <button id="resetSpinBtn" type="button" class="mini-reset" title="Сбросить винт в центр (клавиша R)">Сброс</button>
+    <!-- Hero Headline -->
+    <section class="hero-banner">
+      <div class="hero-text">
+        <h2>Выберите игру — создайте комнату для друзей или сразитесь с ИИ</h2>
+        <p>Единый мультиплеерный сервер, мгновенный вход по 5-буквенному коду или ссылке-приглашению и полная адаптация под компьютеры и телефоны.</p>
       </div>
-      <div id="spinBallPad" class="spin-ball" title="Выберите точку удара накладки кия по битку">
-        <div class="spin-cross-h"></div>
-        <div class="spin-cross-v"></div>
-        <div id="spinTipDot" class="spin-dot"></div>
-      </div>
-      <div id="spinTextLabel" class="spin-status">Центр</div>
-    </aside>
+    </section>
 
-    <!-- Bottom Micro-Hint Strip (Desktop) -->
-    <footer class="bottom-hint desktop-only">
-      <span>🖱️ <strong>Мышь:</strong> прицел (<code>Shift</code> — точно, <code>L</code> — блок от 2-го монитора)</span>
-      <span>•</span>
-      <span>🎱 <strong>ЛКМ + назад:</strong> удар</span>
-      <span>•</span>
-      <span>🌀 <strong>Пробел+мышь / WASD:</strong> винт</span>
-      <span>•</span>
-      <span>🎥 <strong>ПКМ / Колесо / V:</strong> 3D-камера</span>
+    <!-- 3 Featured Games Grid -->
+    <main class="games-grid">
+      <!-- 1. BILLIARDS 3D -->
+      <article class="game-card card-billiards">
+        <div class="card-visual">
+          <div class="card-badge">ДО 8 ИГРОКОВ • 3D WEBGL</div>
+          <svg viewBox="0 0 320 150" class="game-art" aria-hidden="true">
+            <defs>
+              <radialGradient id="feltGrad" cx="50%" cy="50%" r="65%">
+                <stop offset="0%" stop-color="#15803d" />
+                <stop offset="100%" stop-color="#064e3b" />
+              </radialGradient>
+              <radialGradient id="cueBallG" cx="35%" cy="32%" r="65%">
+                <stop offset="0%" stop-color="#ffffff" />
+                <stop offset="100%" stop-color="#cbd5e1" />
+              </radialGradient>
+              <radialGradient id="eightBallG" cx="35%" cy="32%" r="65%">
+                <stop offset="0%" stop-color="#475569" />
+                <stop offset="100%" stop-color="#020617" />
+              </radialGradient>
+            </defs>
+            <rect x="16" y="16" width="288" height="118" rx="18" fill="#451a03" stroke="#92400e" stroke-width="3" />
+            <rect x="28" y="28" width="264" height="94" rx="10" fill="url(#feltGrad)" />
+            <circle cx="33" cy="33" r="8" fill="#020617" />
+            <circle cx="160" cy="29" r="7" fill="#020617" />
+            <circle cx="287" cy="33" r="8" fill="#020617" />
+            <circle cx="33" cy="117" r="8" fill="#020617" />
+            <circle cx="160" cy="121" r="7" fill="#020617" />
+            <circle cx="287" cy="117" r="8" fill="#020617" />
+            <line x1="25" y1="92" x2="105" y2="77" stroke="#fde68a" stroke-width="4.5" stroke-linecap="round" />
+            <line x1="124" y1="74" x2="205" y2="59" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="4 4" opacity="0.85" />
+            <circle cx="118" cy="75" r="11" fill="url(#cueBallG)" />
+            <circle cx="215" cy="57" r="12" fill="url(#eightBallG)" />
+            <circle cx="215" cy="57" r="5.2" fill="#f8fafc" />
+            <text x="215" y="60" text-anchor="middle" font-size="7.5" font-weight="800" fill="#0f172a">8</text>
+            <circle cx="239" cy="46" r="11" fill="#f59e0b" />
+            <circle cx="241" cy="69" r="11" fill="#ef4444" />
+          </svg>
+        </div>
+
+        <div class="card-body">
+          <div class="card-title-row">
+            <h3>🎱 Бильярд 3D</h3>
+            <span class="online-pill" data-room-count="billiards">Онлайн</span>
+          </div>
+          <p class="card-desc">
+            Реалистичная 3D-физика шаров и винта битка. Играйте по командам до 8 человек, выбирайте американские или строгие русские лузы.
+          </p>
+          <div class="feature-tags">
+            <span>🎱 8-Ball &amp; 9-Ball</span>
+            <span>🇷🇺 Русская пирамида</span>
+            <span>👥 Команды до 8 чел.</span>
+            <span>🔒 Мульти-монитор</span>
+          </div>
+          <div class="card-actions">
+            <a href="billiards.html" class="btn-play primary-emerald">🌐 Играть в Бильярд</a>
+          </div>
+        </div>
+      </article>
+
+      <!-- 2. CHESS -->
+      <article class="game-card card-chess">
+        <div class="card-visual">
+          <div class="card-badge">ПРАВИЛА ФИДЕ • ИИ 4 УРОВНЯ</div>
+          <svg viewBox="0 0 320 150" class="game-art" aria-hidden="true">
+            <rect x="44" y="14" width="232" height="122" rx="14" fill="#1e293b" stroke="#64748b" stroke-width="2.5" />
+            <!-- Mini checkered pattern -->
+            <g transform="translate(64, 24)">
+              <rect x="0" y="0" width="48" height="34" fill="#f1d9b5" />
+              <rect x="48" y="0" width="48" height="34" fill="#b58863" />
+              <rect x="96" y="0" width="48" height="34" fill="#f1d9b5" />
+              <rect x="144" y="0" width="48" height="34" fill="#b58863" />
+              <rect x="0" y="34" width="48" height="34" fill="#b58863" />
+              <rect x="48" y="34" width="48" height="34" fill="#f1d9b5" />
+              <rect x="96" y="34" width="48" height="34" fill="#b58863" />
+              <rect x="144" y="34" width="48" height="34" fill="#f1d9b5" />
+              <rect x="0" y="68" width="48" height="34" fill="#f1d9b5" />
+              <rect x="48" y="68" width="48" height="34" fill="#b58863" />
+              <rect x="96" y="68" width="48" height="34" fill="#f1d9b5" />
+              <rect x="144" y="68" width="48" height="34" fill="#b58863" />
+            </g>
+            <text x="128" y="96" text-anchor="middle" font-size="58" fill="#ffffff" stroke="#0f172a" stroke-width="2">♔</text>
+            <text x="192" y="88" text-anchor="middle" font-size="54" fill="#0f172a" stroke="#f8fafc" stroke-width="1.5">♛</text>
+            <text x="86" y="76" text-anchor="middle" font-size="40" fill="#fde68a" stroke="#0f172a" stroke-width="1.5">♞</text>
+          </svg>
+        </div>
+
+        <div class="card-body">
+          <div class="card-title-row">
+            <h3>♟️ Шахматы</h3>
+            <span class="online-pill" data-room-count="chess">Онлайн</span>
+          </div>
+          <p class="card-desc">
+            Классические шахматы со всеми правилами ФИДЕ, контролем времени Блиц и Рапид, историей ходов, реваншем и умным шахматным движком.
+          </p>
+          <div class="feature-tags">
+            <span>⏱ Блиц 3+2 / 5+0 / Рапид</span>
+            <span>🤖 4 уровня ИИ</span>
+            <span>🌐 Онлайн + Зрители</span>
+            <span>👥 Вдвоём на экране</span>
+          </div>
+          <div class="card-actions">
+            <a href="chess.html" class="btn-play primary-cyan">♟️ Играть в Шахматы</a>
+          </div>
+        </div>
+      </article>
+
+      <!-- 3. DURAK CARDS -->
+      <article class="game-card card-durak">
+        <div class="card-visual">
+          <div class="card-badge">2–6 ИГРОКОВ • ПОДКИДНОЙ И ПЕРЕВОДНОЙ</div>
+          <svg viewBox="0 0 320 150" class="game-art" aria-hidden="true">
+            <ellipse cx="160" cy="76" rx="132" ry="58" fill="#4c0519" stroke="#f59e0b" stroke-width="3" />
+            <ellipse cx="160" cy="76" rx="118" ry="46" fill="#881337" opacity="0.7" />
+            <!-- Fanned Playing Cards -->
+            <g transform="translate(115, 76) rotate(-18)">
+              <rect x="-26" y="-38" width="52" height="76" rx="7" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5" />
+              <text x="-16" y="-20" font-size="14" font-weight="800" fill="#dc2626">Т♥</text>
+              <text x="0" y="10" text-anchor="middle" font-size="28" fill="#dc2626">♥</text>
+            </g>
+            <g transform="translate(160, 70) rotate(2)">
+              <rect x="-26" y="-38" width="52" height="76" rx="7" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5" />
+              <text x="-16" y="-20" font-size="14" font-weight="800" fill="#0f172a">К♠</text>
+              <text x="0" y="10" text-anchor="middle" font-size="28" fill="#0f172a">♠</text>
+            </g>
+            <g transform="translate(205, 77) rotate(20)">
+              <rect x="-26" y="-38" width="52" height="76" rx="7" fill="#ffffff" stroke="#fde047" stroke-width="2" />
+              <text x="-16" y="-20" font-size="14" font-weight="800" fill="#dc2626">Д♦</text>
+              <text x="0" y="10" text-anchor="middle" font-size="28" fill="#dc2626">♦</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="card-body">
+          <div class="card-title-row">
+            <h3>🃏 Карты «Дурак»</h3>
+            <span class="online-pill" data-room-count="durak">Онлайн</span>
+          </div>
+          <p class="card-desc">
+            Любимый Подкидной и Переводной Дурак! Играйте компанией от 2 до 6 друзей, пара на пару 2×2 или с хитрыми ИИ-ботами.
+          </p>
+          <div class="feature-tags">
+            <span>🔁 Подкидной &amp; Переводной</span>
+            <span>🃏 36 или 52 карты</span>
+            <span>🤝 2–6 чел. и 2×2</span>
+            <span>🛡 Анти-чит сервер</span>
+          </div>
+          <div class="card-actions">
+            <a href="durak.html" class="btn-play primary-gold">🃏 Играть в Дурака</a>
+          </div>
+        </div>
+      </article>
+    </main>
+
+    <!-- Global Live Rooms Lobby across all 3 games -->
+    <section class="global-lobby-card">
+      <div class="lobby-header">
+        <div>
+          <h3>🌐 Открытые комнаты игроков</h3>
+          <p id="lobbySubtitle">Обновляется автоматически — нажмите «Войти», чтобы сразу присоединиться к столу</p>
+        </div>
+
+        <div class="lobby-filters">
+          <button type="button" class="filter-chip active" data-filter="all">Все игры</button>
+          <button type="button" class="filter-chip" data-filter="billiards">🎱 Бильярд</button>
+          <button type="button" class="filter-chip" data-filter="chess">♟️ Шахматы</button>
+          <button type="button" class="filter-chip" data-filter="durak">🃏 Дурак</button>
+          <button id="refreshHubRoomsBtn" type="button" class="filter-chip">🔄</button>
+        </div>
+      </div>
+
+      <div id="globalRoomsList" class="global-rooms-list">
+        <div class="empty-lobby-msg">Загрузка списка открытых комнат...</div>
+      </div>
+    </section>
+
+    <footer class="hub-footer">
+      <span>Grand Game Club Online • Работает на ПК, планшетах и смартфонах без установки</span>
+      <span id="hubToast" class="hub-toast hidden"></span>
     </footer>
   </div>
 
-  <!-- Online Chat & Quick Emoji Reactions Widget -->
-  <aside id="chatWidget" class="chat-widget hidden">
-    <div id="chatMessages" class="chat-messages"></div>
-    <div class="quick-reactions">
-      <button type="button" data-quick-react="👏 Красиво!">👏</button>
-      <button type="button" data-quick-react="🔥 Вот это шар!">🔥</button>
-      <button type="button" data-quick-react="😱 Ого!">😱</button>
-      <button type="button" data-quick-react="😂 Ха-ха!">😂</button>
-      <button type="button" data-quick-react="🎯 Снайпер!">🎯</button>
-    </div>
-    <div class="chat-input-row">
-      <input id="chatInput" type="text" maxlength="110" placeholder="Сообщение друзьям..." />
-      <button id="chatSendBtn" type="button">➤</button>
-    </div>
-  </aside>
-
-  <!-- Toast Banner -->
-  <div id="toastBanner" class="toast-banner"></div>
-
-  <!-- Main Menu Overlay -->
-  <section id="menuOverlay" class="overlay">
-    <div class="menu-card">
-      <div class="menu-head">
-        <span class="club-tag">🌐 ПК И СМАРТФОНЫ • АМЕРИКАНСКИЙ ПУЛ И РУССКИЙ БИЛЬЯРД</span>
-        <h1>БИЛЬЯРД 3D ONLINE</h1>
-        <p>Играйте с друзьями онлайн с телефона или ПК (до 8 человек по командам), выбирайте размер луз и режим игры</p>
-      </div>
-
-      <div class="settings-grid two-col">
-        <div class="setting-row">
-          <span class="s-label">Режим игры:</span>
-          <div class="chips">
-            <button type="button" class="chip active" data-opp-type="online">🌐 Онлайн</button>
-            <button type="button" class="chip" data-opp-type="teams">👥 На 1 устр. (до 8)</button>
-            <button type="button" class="chip" data-opp-type="bot">🤖 С ИИ</button>
-            <button type="button" class="chip" data-opp-type="solo">🏋️ Соло</button>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <span class="s-label">Дисциплина:</span>
-          <div class="chips">
-            <button type="button" class="chip active" data-game-mode="8ball">🎱 8-Ball</button>
-            <button type="button" class="chip" data-game-mode="9ball">⚡ 9-Ball</button>
-            <button type="button" class="chip" data-game-mode="pyramid">🇷🇺 Рус. пирамида</button>
-            <button type="button" class="chip" data-game-mode="free">🎯 Свободный</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="settings-grid two-col">
-        <div class="setting-row">
-          <span class="s-label">Размер луз:</span>
-          <div class="chips">
-            <button type="button" class="chip active" data-pocket-opt="american">🇺🇸 Американские</button>
-            <button type="button" class="chip" data-pocket-opt="tournament">🏆 Турнирные</button>
-            <button type="button" class="chip" data-pocket-opt="russian">🇷🇺 Русские (узкие)</button>
-          </div>
-        </div>
-
-        <div class="setting-row desktop-only">
-          <span class="s-label">Мульти-монитор:</span>
-          <div class="chips">
-            <button type="button" id="menuLockCursorBtn" class="chip active">🔒 ВКЛ (защита для 2+ мониторов)</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- ==================== ONLINE MULTIPLAYER SECTION ==================== -->
-      <div id="onlineSection" class="team-builder">
-        <div id="onlineEntryPanel" class="online-entry">
-          <div class="online-entry-top">
-            <div class="nick-field">
-              <label for="onlineNickInput" class="s-label">Ник:</label>
-              <input id="onlineNickInput" type="text" class="slot-name-input big-inp" maxlength="16" placeholder="Ваше имя" />
-            </div>
-
-            <button id="createRoomBtn" type="button" class="chip active big-chip">➕ Создать комнату</button>
-
-            <div class="join-code-box">
-              <input id="joinCodeInput" type="text" class="slot-name-input code-inp" maxlength="6" placeholder="КОД" />
-              <button id="joinRoomBtn" type="button" class="chip active big-chip">Войти</button>
-            </div>
-
-            <button id="toggleServerInputBtn" type="button" class="chip" title="Настроить URL сервера">⚙</button>
-          </div>
-
-          <div id="customServerRow" class="custom-server-row hidden">
-            <span class="s-label">URL сервера:</span>
-            <input id="customServerInput" type="text" class="slot-name-input" placeholder="Авто (или https://your-app.onrender.com)" />
-          </div>
-
-          <div class="public-rooms-header">
-            <span id="onlineConnStatus" class="conn-status">Создайте комнату или войдите по коду / ссылке друга</span>
-            <button id="refreshRoomsBtn" type="button" class="chip">🔄 Обновить</button>
-          </div>
-
-          <div id="publicRoomsList" class="public-rooms-list">
-            <div class="empty-rooms">Нажмите «Создать комнату» и отправьте ссылку-приглашение друзьям (до 8 игроков)!</div>
-          </div>
-        </div>
-
-        <!-- Inside Online Waiting Room -->
-        <div id="onlineRoomLobby" class="online-room-lobby hidden">
-          <div class="team-builder-bar">
-            <div class="room-badge-group">
-              <span class="s-label">Код:</span>
-              <strong id="lobbyRoomCodeLabel" class="room-code-pill">-----</strong>
-              <button id="copyInviteBtn" type="button" class="chip active">📋 Ссылка</button>
-              <button id="leaveRoomBtn" type="button" class="chip danger-chip">Выйти</button>
-            </div>
-
-            <div class="preset-group">
-              <span class="s-label">Команды:</span>
-              <button type="button" class="chip active" data-online-teamcount="2">2 ком.</button>
-              <button type="button" class="chip" data-online-teamcount="3">3 ком.</button>
-              <button type="button" class="chip" data-online-teamcount="4">4 ком.</button>
-              <span id="onlinePlayersCountBadge" class="players-count-pill">В комнате: 1 / 8</span>
-            </div>
-          </div>
-
-          <div id="onlineTeamsGrid" class="team-columns-grid"></div>
-
-          <div class="rotation-bar">
-            <span class="s-label">Ротация в команде:</span>
-            <div class="chips">
-              <button type="button" class="chip active" data-online-rot="scotch">🔄 Каждый удар (Scotch)</button>
-              <button type="button" class="chip" data-online-rot="streak">🔥 До промаха</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ==================== LOCAL HOTSEAT 8-PLAYER TEAM BUILDER ==================== -->
-      <div id="teamBuilderSection" class="team-builder hidden">
-        <div class="team-builder-bar">
-          <div class="preset-group">
-            <span class="s-label">Состав:</span>
-            <button type="button" class="chip" data-team-preset="1v1">1×1</button>
-            <button type="button" class="chip" data-team-preset="2v2">2×2</button>
-            <button type="button" class="chip" data-team-preset="3v3">3×3</button>
-            <button type="button" class="chip active" data-team-preset="4v4">4×4 (8)</button>
-            <button type="button" class="chip" data-team-preset="2v2v2">2×2×2</button>
-            <button type="button" class="chip" data-team-preset="2v2v2v2">2×2×2×2</button>
-          </div>
-          <span id="totalPlayersBadge" class="players-count-pill">Участников: 8 / 8</span>
-        </div>
-
-        <div id="teamColumnsGrid" class="team-columns-grid"></div>
-
-        <div class="rotation-bar">
-          <span class="s-label">Ротация в команде:</span>
-          <div class="chips">
-            <button type="button" class="chip active" data-rot-opt="scotch">🔄 Каждый удар (Scotch)</button>
-            <button type="button" class="chip" data-rot-opt="streak">🔥 До промаха</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 1v1 AI Bots Selection -->
-      <div id="botCardsSection" class="bots-section hidden">
-        <div class="sec-label">Выберите ИИ-соперника:</div>
-        <div id="botCardsGrid" class="bots-grid"></div>
-      </div>
-
-      <div class="settings-grid two-col">
-        <div class="setting-row">
-          <span class="s-label">Прицел:</span>
-          <div class="chips">
-            <button type="button" class="chip" data-aim-opt="full">Полный</button>
-            <button type="button" class="chip active" data-aim-opt="standard">Стандарт</button>
-            <button type="button" class="chip" data-aim-opt="short">Профи</button>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <span class="s-label">Сукно:</span>
-          <div class="chips">
-            <button type="button" class="chip active" data-felt-opt="green">🟢 Изумруд</button>
-            <button type="button" class="chip" data-felt-opt="blue">🔵 Синий</button>
-            <button type="button" class="chip" data-felt-opt="red">🔴 Бордо</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="menu-cta">
-        <button id="startMatchBtn" type="button" class="cta-btn">🌐 Создать онлайн-комнату</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- Pause Modal -->
-  <section id="pauseModal" class="overlay hidden">
-    <div class="dialog-card">
-      <h2>Меню матча</h2>
-      <p>Управление текущей партией.</p>
-      <div class="dialog-btns">
-        <button id="resumeGameBtn" type="button" class="cta-btn">▶ Вернуться к столу</button>
-        <button id="restartGameBtn" type="button" class="sec-btn">🔄 Перезапустить партию</button>
-        <button id="backToMenuBtn" type="button" class="ghost-btn">🏠 Выйти в лобби / Меню</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- Match Over Modal with Team & MVP Stats -->
-  <section id="gameOverModal" class="overlay hidden">
-    <div class="dialog-card wide-dialog">
-      <h2 id="overTitle">Победа!</h2>
-      <p id="overSubtitle"></p>
-      <div id="overLeaderboard" class="leaderboard-box"></div>
-      <div class="dialog-btns">
-        <button id="rematchBtn" type="button" class="cta-btn">🎱 Реванш этими же составами</button>
-        <button id="overMenuBtn" type="button" class="ghost-btn">🏠 В лобби комнаты / Меню</button>
-      </div>
-    </div>
-  </section>
-
-  <script src="js/audio.js?v=3"></script>
-  <script src="js/physics.js?v=3"></script>
-  <script src="js/bots.js?v=3"></script>
-  <script src="js/renderer3d.js?v=3"></script>
-  <script src="js/network.js?v=3"></script>
-  <script src="js/game.js?v=3"></script>
+  <script src="js/network.js?v=4"></script>
+  <script src="js/hub.js?v=4"></script>
 </body>
 </html>

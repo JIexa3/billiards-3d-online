@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Карты «Дурак» Онлайн & ИИ — Подкидной и Переводной</title>
+  <link rel="stylesheet" href="css/durak.css?v=4" />
+</head>
+<body>
+  <!-- Top Club Navigation Bar -->
+  <header class="durak-topbar">
+    <div class="tb-left">
+      <a href="index.html" class="d-pill">🏠 Все игры</a>
+      <button id="openDurakMenuBtn" type="button" class="d-pill gold-pill">⚙ Новая игра / Лобби</button>
+    </div>
+
+    <div class="tb-center">
+      <span id="durakRulesBadge" class="rules-badge">🃏 Подкидной • 36 карт</span>
+      <span id="durakRoomPill" class="room-pill hidden">КОД: <strong id="durakHudCode">-----</strong> <button id="durakHudCopyBtn" type="button">📋</button></span>
+    </div>
+
+    <div class="tb-right">
+      <button id="durakSoundBtn" type="button" class="d-icon-btn" title="Звук">🔊</button>
+      <button id="durakChatToggleBtn" type="button" class="d-icon-btn hidden" title="Чат комнаты">💬</button>
+    </div>
+  </header>
+
+  <!-- Main Oval Card Table Arena -->
+  <main class="table-arena">
+    <!-- Opponents Ring (up to 5 opponents seated around top arc) -->
+    <section id="opponentsArc" class="opponents-arc"></section>
+
+    <!-- Center Green/Burgundy Felt Oval -->
+    <section class="felt-table">
+      <!-- Left Deck + Face-Up Trump Card -->
+      <div class="deck-zone">
+        <div id="trumpSuitWatermark" class="trump-watermark">♥</div>
+        <div id="trumpCardSlot" class="trump-card-slot"></div>
+        <div id="deckPileSlot" class="deck-pile-slot">
+          <div class="card-back deck-back"></div>
+          <span id="deckCountBadge" class="deck-count">24</span>
+        </div>
+      </div>
+
+      <!-- Center Bout Pairs (up to 6 attack/defense pairs) -->
+      <div class="bout-zone">
+        <div id="durakActionBanner" class="action-banner">Добро пожаловать за карточный стол!</div>
+        <div id="boutPairsGrid" class="bout-pairs-grid"></div>
+      </div>
+
+      <!-- Right Discard ("Бито") Pile -->
+      <div class="discard-zone">
+        <div id="discardVisual" class="discard-pile hidden">
+          <div class="card-back"></div>
+          <span id="discardCountLabel" class="discard-label">Бито: 0</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Local Player Controls & Hand -->
+    <section class="my-player-zone">
+      <div class="my-controls-bar">
+        <div class="my-status-box">
+          <span id="myNameLabel" class="my-name">Вы</span>
+          <span id="myRoleBadge" class="role-badge">Ожидание</span>
+        </div>
+
+        <div class="action-buttons">
+          <button id="transferModeBtn" type="button" class="table-btn btn-transfer hidden">🔁 Перевести выбранной</button>
+          <button id="takeCardsBtn" type="button" class="table-btn btn-take hidden">✋ Беру</button>
+          <button id="bitoPassBtn" type="button" class="table-btn btn-bito hidden">✅ Бито</button>
+        </div>
+      </div>
+
+      <div id="myHandContainer" class="my-hand-fan"></div>
+    </section>
+  </main>
+
+  <!-- Online Chat Drawer -->
+  <aside id="durakChatDrawer" class="durak-chat hidden">
+    <div class="chat-head">
+      <span>💬 Чат за столом</span>
+      <button id="closeDurakChatBtn" type="button">✕</button>
+    </div>
+    <div id="durakChatLog" class="chat-log"></div>
+    <div class="emoji-strip">
+      <button type="button" data-d-emoji="😂 В дураках!">😂</button>
+      <button type="button" data-d-emoji="🔥 Держи козыря!">🔥</button>
+      <button type="button" data-d-emoji="😱 Ну зачем перевод?!">😱</button>
+      <button type="button" data-d-emoji="👏 Красиво отбился!">👏</button>
+      <button type="button" data-d-emoji="🤝 Хорошая раздача!">🤝</button>
+    </div>
+    <form id="durakChatForm" class="d-chat-form">
+      <input id="durakChatInput" type="text" maxlength="110" placeholder="Сообщение..." />
+      <button type="submit">➤</button>
+    </form>
+  </aside>
+
+  <div id="durakToast" class="durak-toast hidden"></div>
+
+  <!-- Setup & Online Lobby Modal -->
+  <section id="durakMenuModal" class="d-modal-overlay">
+    <div class="d-setup-card">
+      <div class="d-modal-top">
+        <a href="index.html" class="d-pill">🏠 Все игры клуба</a>
+        <button id="closeDurakMenuBtn" type="button" class="d-close-btn hidden">✕ К столу</button>
+      </div>
+
+      <div class="d-title-head">
+        <h1>🃏 КАРТЫ «ДУРАК» ONLINE</h1>
+        <p>Подкидной и Переводной Дурак от 2 до 6 человек, пара на пару 2×2, онлайн с друзьями и умными ИИ-ботами</p>
+      </div>
+
+      <div class="d-mode-tabs">
+        <button type="button" class="d-tab active" data-d-mode="bot">🤖 С ИИ-ботами</button>
+        <button type="button" class="d-tab" data-d-mode="online">🌐 Онлайн с друзьями</button>
+      </div>
+
+      <!-- Rules Settings -->
+      <div class="d-settings-grid">
+        <div class="d-group">
+          <span class="d-label">Разновидность:</span>
+          <div class="d-chips" id="variantChips">
+            <button type="button" class="d-chip active" data-variant="podkidnoy">🃏 Подкидной</button>
+            <button type="button" class="d-chip" data-variant="perevodnoy">🔁 Переводной</button>
+          </div>
+        </div>
+
+        <div class="d-group">
+          <span class="d-label">Колода:</span>
+          <div class="d-chips" id="deckSizeChips">
+            <button type="button" class="d-chip active" data-deck="36">36 карт (от 6)</button>
+            <button type="button" class="d-chip" data-deck="52">52 карты (от 2)</button>
+          </div>
+        </div>
+
+        <div class="d-group">
+          <span class="d-label">Число игроков за столом:</span>
+          <div class="d-chips" id="playerCountChips">
+            <button type="button" class="d-chip active" data-pcount="2">2</button>
+            <button type="button" class="d-chip" data-pcount="3">3</button>
+            <button type="button" class="d-chip" data-pcount="4">4</button>
+            <button type="button" class="d-chip" data-pcount="5">5</button>
+            <button type="button" class="d-chip" data-pcount="6">6</button>
+          </div>
+        </div>
+
+        <div class="d-group">
+          <span class="d-label">Формат (при 4 игроках):</span>
+          <div class="d-chips" id="teamModeChips">
+            <button type="button" class="d-chip active" data-team="false">👤 Каждый за себя</button>
+            <button type="button" class="d-chip" data-team="true">🤝 Командный 2×2</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Offline Bot Start -->
+      <div id="durakBotPanel" class="d-subpanel">
+        <p class="sub-hint">В командном режиме 2×2 ваш напарник-ИИ сидит напротив и играет в паре с вами против двух соперников!</p>
+        <button id="startBotDurakBtn" type="button" class="d-cta-btn">▶ Раздать карты (Против ИИ)</button>
+      </div>
+
+      <!-- Online Multiplayer Entry & Waiting Room -->
+      <div id="durakOnlinePanel" class="d-subpanel hidden">
+        <div id="durakOnlineEntry">
+          <div class="d-online-row">
+            <div class="d-nick-box">
+              <label for="durakNickInput">Ник:</label>
+              <input id="durakNickInput" type="text" maxlength="16" placeholder="Ваше имя" />
+            </div>
+            <button id="createDurakRoomBtn" type="button" class="d-chip active">➕ Создать стол</button>
+            <div class="d-join-box">
+              <input id="durakJoinCodeInput" type="text" maxlength="6" placeholder="КОД" />
+              <button id="joinDurakRoomBtn" type="button" class="d-chip active">Войти</button>
+            </div>
+          </div>
+
+          <div class="d-rooms-header">
+            <span>Открытые столы в «Дурака»:</span>
+            <button id="refreshDurakRoomsBtn" type="button" class="d-chip">🔄 Обновить</button>
+          </div>
+          <div id="durakPublicRoomsList" class="d-rooms-list">
+            <div class="d-empty">Создайте стол и отправьте ссылку друзьям (до 6 человек)!</div>
+          </div>
+        </div>
+
+        <!-- Waiting Room -->
+        <div id="durakWaitingLobby" class="d-waiting hidden">
+          <div class="d-wait-bar">
+            <div>
+              <span>Код стола:</span>
+              <strong id="durakLobbyCode" class="d-code">-----</strong>
+            </div>
+            <div class="d-wait-actions">
+              <button id="copyDurakInviteBtn" type="button" class="d-chip active">📋 Ссылка друзьям</button>
+              <button id="addDurakBotSeatBtn" type="button" class="d-chip">+ Бот</button>
+              <button id="leaveDurakRoomBtn" type="button" class="d-chip danger">Выйти</button>
+            </div>
+          </div>
+
+          <div id="durakLobbySeats" class="d-seats-grid"></div>
+          <button id="hostStartDurakBtn" type="button" class="d-cta-btn">🃏 Раздать карты и начать!</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Round Over Modal -->
+  <section id="durakOverModal" class="d-modal-overlay hidden">
+    <div class="d-over-card">
+      <div class="d-over-icon">🃏</div>
+      <h2 id="durakOverTitle">Раунд окончен!</h2>
+      <p id="durakOverSubtitle"></p>
+      <div class="d-over-btns">
+        <button id="durakRematchBtn" type="button" class="d-cta-btn">🔄 Новая раздача</button>
+        <button id="durakBackSetupBtn" type="button" class="d-sec-btn">⚙ Настройки стола</button>
+        <a href="index.html" class="d-sec-btn" style="text-decoration:none;text-align:center">🏠 Все игры клуба</a>
+      </div>
+    </div>
+  </section>
+
+  <script src="js/network.js?v=4"></script>
+  <script src="js/durak-engine.js?v=4"></script>
+  <script src="js/durak-app.js?v=4"></script>
+</body>
+</html>

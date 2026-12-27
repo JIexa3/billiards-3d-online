@@ -1,7 +1,7 @@
 {
-  "name": "billiards-3d-online",
-  "version": "1.0.0",
-  "description": "3D WebGL Multiplayer Team Billiards (up to 8 players) with server-authoritative physics",
+  "name": "grand-game-club-online",
+  "version": "4.0.0",
+  "description": "Grand Game Club Online: 3D WebGL Team Billiards, FIDE Chess & Durak Card Game on a single real-time WebSocket server",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
