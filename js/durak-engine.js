@@ -92,6 +92,8 @@
       this.defenderTaking = false;
       this.firstDiscardDone = false;
       this.passedSeats = new Set();
+      this.pendingResolution = null; // null | 'bito' | 'take'
+      this.resolutionDelayMs = 0;
       this.outOrder = [];
       this.status = 'waiting'; // 'waiting' | 'playing' | 'over'
       this.winnerInfo = null;
@@ -146,6 +148,8 @@
       this.defenderTaking = false;
       this.firstDiscardDone = false;
       this.passedSeats = new Set();
+      this.pendingResolution = null;
+      this.resolutionDelayMs = 0;
       this.outOrder = [];
       this.status = 'playing';
       this.winnerInfo = null;
@@ -228,7 +232,7 @@
     }
 
     isSeatEligibleThrower(seatIdx) {
-      if (this.status !== 'playing') return false;
+      if (this.status !== 'playing' || this.pendingResolution) return false;
       if (seatIdx === this.defenderIdx) return false;
       const p = this.players[seatIdx];
       if (!p || p.hand.length === 0) return false;
@@ -258,7 +262,7 @@
     }
 
     canDefenderTransferWith(cardId) {
-      if (this.status !== 'playing') return false;
+      if (this.status !== 'playing' || this.pendingResolution) return false;
       if (this.variant !== 'perevodnoy') return false;
       if (this.defenderTaking) return false;
       if (this.tablePairs.length === 0 || this.tablePairs.length >= this.getMaxBoutCap()) return false;
@@ -298,7 +302,7 @@
     }
 
     playDefense(seatIdx, cardId, pairIdx) {
-      if (this.status !== 'playing' || seatIdx !== this.defenderIdx || this.defenderTaking) {
+      if (this.status !== 'playing' || this.pendingResolution || seatIdx !== this.defenderIdx || this.defenderTaking) {
         return { ok: false, error: 'Сейчас не ваша защита' };
       }
       const def = this.players[seatIdx];
@@ -330,7 +334,7 @@
       const atk = this.tablePairs[targetIdx].attack;
       this.lastActionText = `${def.name} бьёт ${RANK_LABEL[atk.rank]}${SUIT_SYMBOL[atk.suit]} → ${RANK_LABEL[card.rank]}${SUIT_SYMBOL[card.suit]}`;
 
-      this.checkImmediateVictoryOrAutoEnd();
+      this.checkImmediateVictoryOrAutoEnd('defense');
       return { ok: true };
     }
 
@@ -354,7 +358,7 @@
     }
 
     declareTake(seatIdx) {
-      if (this.status !== 'playing' || seatIdx !== this.defenderIdx) {
+      if (this.status !== 'playing' || this.pendingResolution || seatIdx !== this.defenderIdx) {
         return { ok: false, error: 'Только отбивающийся может взять карты' };
       }
       if (this.tablePairs.length === 0 || this.areAllPairsDefended() || this.defenderTaking) {
@@ -364,12 +368,12 @@
       this.passedSeats.clear();
       this.lastActionText = `✋ ${this.players[seatIdx].name} берёт карты! Можно подкинуть вдогонку или нажать «Пас»`;
 
-      this.checkIfBoutReadyToResolve();
+      this.checkIfBoutReadyToResolve('take');
       return { ok: true };
     }
 
     passOrBito(seatIdx) {
-      if (this.status !== 'playing' || this.tablePairs.length === 0) {
+      if (this.status !== 'playing' || this.pendingResolution || this.tablePairs.length === 0) {
         return { ok: false, error: 'Стол пуст' };
       }
       if (!this.isSeatEligibleThrower(seatIdx)) {
@@ -384,12 +388,12 @@
         ? `${this.players[seatIdx].name}: Пусть берёт`
         : `${this.players[seatIdx].name}: Бито`;
 
-      this.checkIfBoutReadyToResolve();
+      this.checkIfBoutReadyToResolve('pass');
       return { ok: true };
     }
 
-    checkImmediateVictoryOrAutoEnd() {
-      if (this.status !== 'playing') return;
+    checkImmediateVictoryOrAutoEnd(triggerSource = 'attack') {
+      if (this.status !== 'playing' || this.pendingResolution) return;
 
       // Mark anyone who emptied hand when deck is empty
       if (this.deck.length === 0) {
@@ -401,18 +405,18 @@
         });
       }
 
-      // If defender ran out of cards after beating/transferring everything: bout ends immediately!
+      // If defender ran out of cards after beating everything: enter Bito viewing showcase so everyone sees the defense!
       const def = this.players[this.defenderIdx];
       if (def.hand.length === 0 && this.areAllPairsDefended() && !this.defenderTaking) {
-        this.resolveBout();
+        this.beginBoutResolution('bito', 2600);
         return;
       }
 
-      this.checkIfBoutReadyToResolve();
+      this.checkIfBoutReadyToResolve(triggerSource);
     }
 
-    checkIfBoutReadyToResolve() {
-      if (this.status !== 'playing' || this.tablePairs.length === 0) return;
+    checkIfBoutReadyToResolve(triggerSource = 'pass') {
+      if (this.status !== 'playing' || this.pendingResolution || this.tablePairs.length === 0) return;
       if (!this.defenderTaking && !this.areAllPairsDefended()) return;
 
       // Check if ANY eligible attacker who hasn't passed still holds a valid throw-in card
@@ -424,8 +428,36 @@
         }
       }
 
-      // Wait: if at least the main attacker hasn't clicked Bito yet AND main attacker had no throw-ins,
-      // auto-resolving when nobody on the entire table CAN throw in another card feels crisp and natural!
+      // Enter comfortable visual showcase before clearing the table!
+      if (this.defenderTaking) {
+        this.beginBoutResolution('take', 1350);
+      } else {
+        // Give 2.6s when Bito happens automatically right as defender plays a card, or 1.8s after manual/bot Bito
+        const pauseMs = triggerSource === 'defense' ? 2600 : 1800;
+        this.beginBoutResolution('bito', pauseMs);
+      }
+    }
+
+    beginBoutResolution(kind, delayMs) {
+      if (this.pendingResolution) return;
+      this.pendingResolution = kind; // 'bito' | 'take'
+      this.resolutionDelayMs = delayMs;
+      const def = this.players[this.defenderIdx];
+
+      if (kind === 'bito') {
+        const pairsSummary = this.tablePairs
+          .map((pr) => `${RANK_LABEL[pr.attack.rank]}${SUIT_SYMBOL[pr.attack.suit]} ← ${RANK_LABEL[pr.defense.rank]}${SUIT_SYMBOL[pr.defense.suit]}`)
+          .join('  •  ');
+        this.lastActionText = `✅ ${def.name} отбился (${pairsSummary}) — уходит в Бито...`;
+      } else {
+        this.lastActionText = `📥 ${def.name} забирает карты со стола...`;
+      }
+    }
+
+    finalizeBoutResolution() {
+      if (!this.pendingResolution) return;
+      this.pendingResolution = null;
+      this.resolutionDelayMs = 0;
       this.resolveBout();
     }
 
@@ -574,6 +606,8 @@
         defenderIdx: this.defenderIdx,
         defenderTaking: this.defenderTaking,
         firstDiscardDone: this.firstDiscardDone,
+        pendingResolution: this.pendingResolution,
+        resolutionDelayMs: this.resolutionDelayMs,
         tablePairs: this.tablePairs,
         passedSeats: Array.from(this.passedSeats),
         lastActionText: this.lastActionText,
@@ -596,7 +630,7 @@
 
   // ===================== SMART DURAK AI BOT =====================
   function chooseBotAction(game) {
-    if (game.status !== 'playing') return null;
+    if (game.status !== 'playing' || game.pendingResolution) return null;
 
     // 1. Check if defender is a Bot and needs to defend / transfer / take
     const def = game.players[game.defenderIdx];

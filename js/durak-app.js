@@ -107,7 +107,7 @@
   }
 
   function canLocalCardTransfer(v, card) {
-    if (!v || v.status !== 'playing' || v.variant !== 'perevodnoy') return false;
+    if (!v || v.status !== 'playing' || v.pendingResolution || v.variant !== 'perevodnoy') return false;
     if (v.viewerSeatIdx !== v.defenderIdx || v.defenderTaking) return false;
     const maxCap = v.firstDiscardDone ? 6 : 5;
     if (v.tablePairs.length === 0 || v.tablePairs.length >= maxCap) return false;
@@ -126,7 +126,7 @@
   }
 
   function getUndefendedIndicesForCard(v, card) {
-    if (!v || v.viewerSeatIdx !== v.defenderIdx || v.defenderTaking) return [];
+    if (!v || v.pendingResolution || v.viewerSeatIdx !== v.defenderIdx || v.defenderTaking) return [];
     const res = [];
     v.tablePairs.forEach((pr, idx) => {
       if (!pr.defense && canCardBeat(pr.attack, card, v.trumpSuit)) {
@@ -137,7 +137,7 @@
   }
 
   function canLocalAttackWith(v, card) {
-    if (!v || v.status !== 'playing') return false;
+    if (!v || v.status !== 'playing' || v.pendingResolution) return false;
     const me = v.viewerSeatIdx;
     if (me < 0 || me === v.defenderIdx) return false;
     if (v.teamMode && (me % 2) === (v.defenderIdx % 2)) return false;
@@ -179,7 +179,19 @@
     discVis.classList.toggle('hidden', v.discardCount === 0);
     document.getElementById('discardCountLabel').textContent = `Бито: ${v.discardCount}`;
 
-    document.getElementById('durakActionBanner').textContent = v.lastActionText || '';
+    const bannerEl = document.getElementById('durakActionBanner');
+    bannerEl.textContent = v.lastActionText || '';
+    bannerEl.classList.remove('resolving-bito-banner', 'resolving-take-banner');
+    if (v.pendingResolution === 'bito') {
+      bannerEl.style.setProperty('--resolve-ms', `${v.resolutionDelayMs || 2400}ms`);
+      // Restart CSS progress animation cleanly
+      void bannerEl.offsetWidth;
+      bannerEl.classList.add('resolving-bito-banner');
+    } else if (v.pendingResolution === 'take') {
+      bannerEl.style.setProperty('--resolve-ms', `${v.resolutionDelayMs || 1350}ms`);
+      void bannerEl.offsetWidth;
+      bannerEl.classList.add('resolving-take-banner');
+    }
 
     // Opponents Arc (ordered clockwise starting after viewerSeatIdx)
     const meIdx = v.viewerSeatIdx >= 0 ? v.viewerSeatIdx : 0;
@@ -216,8 +228,10 @@
 
     // Bout Pairs on Table
     const pairsGrid = document.getElementById('boutPairsGrid');
+    pairsGrid.classList.toggle('pairs-resolving-bito', v.pendingResolution === 'bito');
+    pairsGrid.classList.toggle('pairs-resolving-take', v.pendingResolution === 'take');
     pairsGrid.innerHTML = v.tablePairs.map((pair, idx) => `
-      <div class="bout-pair ${beatableSet.has(idx) ? 'beatable-target' : ''}" data-pair-idx="${idx}">
+      <div class="bout-pair ${beatableSet.has(idx) ? 'beatable-target' : ''} ${pair.defense ? 'is-defended' : ''}" data-pair-idx="${idx}">
         <div class="attack-card">${renderCardHtml(pair.attack, v.trumpSuit)}</div>
         ${pair.defense ? `<div class="defense-card">${renderCardHtml(pair.defense, v.trumpSuit)}</div>` : ''}
       </div>
@@ -240,6 +254,10 @@
 
     if (v.status !== 'playing') {
       roleBadge.textContent = 'Раунд завершён';
+    } else if (v.pendingResolution === 'bito') {
+      roleBadge.textContent = '✅ Все карты отбиты — Бито!';
+    } else if (v.pendingResolution === 'take') {
+      roleBadge.textContent = '📥 Забирает карты...';
     } else if (v.viewerSeatIdx === v.defenderIdx) {
       roleBadge.classList.add('role-defend');
       roleBadge.textContent = v.defenderTaking ? '✋ Вы берёте карты...' : '🛡 Вы отбиваетесь!';
@@ -254,12 +272,14 @@
 
     // Buttons: Take, Bito/Pass, Transfer
     const canTake = v.status === 'playing' &&
+      !v.pendingResolution &&
       v.viewerSeatIdx === v.defenderIdx &&
       !v.defenderTaking &&
       v.tablePairs.some((p) => !p.defense);
 
     const allDefended = v.tablePairs.length > 0 && v.tablePairs.every((p) => p.defense !== null);
     const isEligibleThrower = v.status === 'playing' &&
+      !v.pendingResolution &&
       v.viewerSeatIdx >= 0 &&
       v.viewerSeatIdx !== v.defenderIdx &&
       (!v.teamMode || (v.viewerSeatIdx % 2) !== (v.defenderIdx % 2)) &&
@@ -395,7 +415,7 @@
     }
   });
 
-  // ===================== OFFLINE BOT LOOP =====================
+  // ===================== OFFLINE BOT & BITO SHOWCASE LOOP =====================
   function syncOfflineViewAndScheduleBots() {
     clearTimeout(app.botTimer);
     app.view = offlineGame.serializeForSeat(0);
@@ -407,10 +427,25 @@
       return;
     }
 
+    // Hold beaten cards visibly on the table so the player can inspect how each card was beaten!
+    if (offlineGame.pendingResolution) {
+      const kind = offlineGame.pendingResolution;
+      const waitMs = offlineGame.resolutionDelayMs || 2400;
+      app.botTimer = setTimeout(() => {
+        if (app.mode !== 'bot' || !offlineGame.pendingResolution) return;
+        offlineGame.finalizeBoutResolution();
+        if (kind === 'bito') sfx.bito();
+        else sfx.take();
+        syncOfflineViewAndScheduleBots();
+      }, waitMs);
+      return;
+    }
+
     const nextBotMove = chooseBotAction(offlineGame);
     if (nextBotMove) {
+      const delayMs = nextBotMove.type === 'pass' ? 1150 : 760;
       app.botTimer = setTimeout(() => {
-        if (app.mode !== 'bot' || offlineGame.status !== 'playing') return;
+        if (app.mode !== 'bot' || offlineGame.status !== 'playing' || offlineGame.pendingResolution) return;
         const act = chooseBotAction(offlineGame);
         if (!act) return;
 
@@ -422,7 +457,7 @@
 
         playSoundForType(act.type);
         syncOfflineViewAndScheduleBots();
-      }, 620);
+      }, delayMs);
     }
   }
 

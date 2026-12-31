@@ -1775,13 +1775,33 @@ class OnlineDurakRoom {
 
   maybeScheduleDurakBot() {
     if (this.status !== 'playing' || this.durak.status !== 'playing') return;
+
+    // 1. If bout is in its visual "Бито / Беру" review showcase, hold cards on table before clearing!
+    if (this.durak.pendingResolution) {
+      const waitMs = this.durak.resolutionDelayMs || 2400;
+      this.clearRollTimer();
+      this.botTimer = setTimeout(() => {
+        this.botTimer = null;
+        if (this.status !== 'playing' || !this.durak.pendingResolution) return;
+        this.durak.finalizeBoutResolution();
+        if (this.durak.status === 'over') {
+          this.status = 'over';
+        }
+        this.broadcastPersonalizedState('durak_state');
+        this.maybeScheduleDurakBot();
+      }, waitMs);
+      return;
+    }
+
+    // 2. Otherwise schedule next AI Bot move if applicable
     const nextAct = chooseBotAction(this.durak);
     if (!nextAct) return;
 
+    const delayMs = nextAct.type === 'pass' ? 1150 : 760;
     this.clearRollTimer();
     this.botTimer = setTimeout(() => {
       this.botTimer = null;
-      if (this.status !== 'playing' || this.durak.status !== 'playing') return;
+      if (this.status !== 'playing' || this.durak.status !== 'playing' || this.durak.pendingResolution) return;
       const act = chooseBotAction(this.durak);
       if (!act) return;
 
@@ -1797,7 +1817,7 @@ class OnlineDurakRoom {
 
       this.broadcastPersonalizedState('durak_state');
       this.maybeScheduleDurakBot();
-    }, 600);
+    }, delayMs);
   }
 
   stepSlowTick(_dt) {

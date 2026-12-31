@@ -343,13 +343,47 @@ body {
 }
 
 .action-banner {
-  padding: 5px 14px;
+  position: relative;
+  overflow: hidden;
+  padding: 6px 16px;
   border-radius: 999px;
-  background: rgba(7, 11, 22, 0.65);
+  background: rgba(7, 11, 22, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
   text-align: center;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.action-banner.resolving-bito-banner {
+  background: rgba(6, 78, 59, 0.88);
+  border-color: #34d399;
+  color: #ecfdf5;
+  box-shadow: 0 0 20px rgba(16, 185, 129, 0.35);
+}
+
+.action-banner.resolving-take-banner {
+  background: rgba(127, 29, 29, 0.88);
+  border-color: #fb7185;
+  color: #fff1f2;
+}
+
+.action-banner.resolving-bito-banner::after,
+.action-banner.resolving-take-banner::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 100%;
+  background: linear-gradient(90deg, #34d399, #fbbf24);
+  transform-origin: left center;
+  animation: resolveCountdown var(--resolve-ms, 2400ms) linear forwards;
+}
+
+@keyframes resolveCountdown {
+  from { transform: scaleX(1); }
+  to   { transform: scaleX(0); }
 }
 
 .bout-pairs-grid {
@@ -357,14 +391,14 @@ body {
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 16px;
-  min-height: 116px;
+  gap: 18px;
+  min-height: 132px;
 }
 
 .bout-pair {
   position: relative;
-  width: 84px;
-  height: 116px;
+  width: 98px;
+  height: 132px;
 }
 
 .bout-pair .attack-card {
@@ -375,10 +409,31 @@ body {
 
 .bout-pair .defense-card {
   position: absolute;
-  top: 14px;
-  left: 14px;
-  transform: rotate(8deg);
+  top: 24px;
+  left: 24px;
+  transform: rotate(9deg);
   z-index: 2;
+  animation: defenseCardLand 0.22s cubic-bezier(0.2, 0.85, 0.35, 1.1);
+}
+
+.bout-pair .defense-card .p-card {
+  box-shadow: -3px 8px 18px rgba(0, 0, 0, 0.55);
+}
+
+.pairs-resolving-bito .bout-pair .defense-card .p-card {
+  border-color: #34d399;
+  box-shadow: 0 0 18px rgba(52, 211, 153, 0.55), -3px 8px 18px rgba(0, 0, 0, 0.55);
+}
+
+@keyframes defenseCardLand {
+  from {
+    opacity: 0.4;
+    transform: translateY(-18px) scale(1.12) rotate(2deg);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(9deg);
+  }
 }
 
 .bout-pair.beatable-target .attack-card {
@@ -940,8 +995,12 @@ body {
     font-size: 12px;
   }
   .bout-pair {
-    width: 68px;
-    height: 98px;
+    width: 78px;
+    height: 110px;
+  }
+  .bout-pair .defense-card {
+    top: 19px;
+    left: 18px;
   }
   .d-settings-grid {
     grid-template-columns: 1fr;
